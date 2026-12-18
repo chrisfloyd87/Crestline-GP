@@ -28,7 +28,7 @@ import {
   saveLocalRacerName,
   saveLocalRecord,
 } from './services/localRecords';
-import { MultiplayerClient } from './services/multiplayerClient';
+import { MultiplayerClient, type MultiplayerConnectionStatus } from './services/multiplayerClient';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { TracksView } from './components/TracksView';
 import { GarageView } from './components/GarageView';
@@ -89,7 +89,8 @@ export default function App() {
   // Real-time WebSocket Multiplayer state
   const mpClientRef = useRef<MultiplayerClient | null>(null);
   const remoteRacersRef = useRef<RemoteRacerPacket[]>([]);
-  const [mpConnected, setMpConnected] = useState(false);
+  const [mpStatus, setMpStatus] = useState<MultiplayerConnectionStatus>('connecting');
+  const [mpStatusReason, setMpStatusReason] = useState<string | null>(null);
   const [mpClientId, setMpClientId] = useState<string | null>(null);
   const [mpRooms, setMpRooms] = useState<MultiplayerRoomSummary[]>([]);
   const [currentRoom, setCurrentRoom] = useState<MultiplayerRoomSummary | null>(null);
@@ -170,9 +171,10 @@ export default function App() {
   // Connect real-time WebSocket multiplayer client
   useEffect(() => {
     const client = new MultiplayerClient({
-      onStatusChange: (connected, cid) => {
-        setMpConnected(connected);
+      onStatusChange: (status, cid, reason) => {
+        setMpStatus(status);
         setMpClientId(cid);
+        setMpStatusReason(reason ?? null);
       },
       onRoomsList: (list) => setMpRooms(list),
       onRoomUpdated: (room) => {
@@ -348,12 +350,15 @@ export default function App() {
     <ErrorBoundary>
       <div className="min-h-screen bg-[#09131c] text-slate-100 flex flex-col">
         {/* Strict 3-Zone Top Bar Contract */}
-        <header className="sticky top-0 z-30 bg-[#09131c]/95 border-b border-white/10">
+        <header className="sticky top-0 z-30 bg-[#09131c]/98 backdrop-blur-md border-b border-white/10 shadow-sm shadow-black/40">
           <div className="max-w-7xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-8">
             {/* Zone 1: Single-element Brand Wordmark */}
             <button
               type="button"
-              onClick={() => setActiveTab('tracks')}
+              onClick={() => {
+                setRaceSession(null);
+                setActiveTab('tracks');
+              }}
               className="font-display text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
             >
               Crestline GP
@@ -367,7 +372,10 @@ export default function App() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setActiveTab(item.id)}
+                    onClick={() => {
+                      setRaceSession(null);
+                      setActiveTab(item.id);
+                    }}
                     className={`py-5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       active
                         ? 'border-cyan-400 text-white'
@@ -409,7 +417,10 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => {
+                  setRaceSession(null);
+                  setActiveTab(item.id);
+                }}
                 className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === item.id
                     ? 'bg-slate-800 text-white'
@@ -452,11 +463,14 @@ export default function App() {
 
           {activeTab === 'multiplayer' && (
             <MultiplayerView
-              connected={mpConnected}
+              status={mpStatus}
+              statusReason={mpStatusReason}
               clientId={mpClientId}
               rooms={mpRooms}
               currentRoom={currentRoom}
               errorMsg={mpError}
+              onRetryConnect={() => mpClientRef.current?.retry()}
+              onPlaySolo={() => setActiveTab('tracks')}
               onCreateRoom={(params) =>
                 mpClientRef.current?.createRoom({
                   ...params,

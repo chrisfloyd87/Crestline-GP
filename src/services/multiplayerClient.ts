@@ -5,8 +5,14 @@ import type {
   WatercraftConfig,
 } from '../types';
 
+export type MultiplayerConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'offline';
+
 export interface MultiplayerClientEvents {
-  onStatusChange: (connected: boolean, clientId: string | null) => void;
+  onStatusChange: (
+    status: MultiplayerConnectionStatus,
+    clientId: string | null,
+    reason?: string | null
+  ) => void;
   onRoomsList: (rooms: MultiplayerRoomSummary[]) => void;
   onRoomUpdated: (room: MultiplayerRoomSummary | null) => void;
   onRaceStarted: (room: MultiplayerRoomSummary, waveEpochOffsetSec: number) => void;
@@ -14,31 +20,93 @@ export interface MultiplayerClientEvents {
   onError: (message: string) => void;
 }
 
+const MAX_AUTO_RETRIES = 3;
+const CONNECT_TIMEOUT_MS = 5000;
+
+function resolveWebSocketUrl(): string {
+  const envUrl = (import.meta.env.VITE_WS_URL as string | undefined)?.trim();
+  if (envUrl) {
+    if (envUrl.startsWith('https://')) return `wss://${envUrl.slice('https://'.length)}`;
+    if (envUrl.startsWith('http://')) return `ws://${envUrl.slice('http://'.length)}`;
+    return envUrl;
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/ws`;
+}
+
 export class MultiplayerClient {
   private ws: WebSocket | null = null;
   private events: MultiplayerClientEvents;
   private clientId: string | null = null;
   private reconnectTimer: number | null = null;
+  private connectTimeout: number | null = null;
+  private retryCount = 0;
+  private hasEverConnected = false;
   private closedManually = false;
 
   constructor(events: MultiplayerClientEvents) {
     this.events = events;
   }
 
+  private clearTimers(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.connectTimeout !== null) {
+      clearTimeout(this.connectTimeout);
+      this.connectTimeout = null;
+    }
+  }
+
+  public retry(): void {
+    this.clearTimers();
+    this.retryCount = 0;
+    if (this.ws) {
+      try {
+        this.ws.onclose = null;
+        this.ws.onerror = null;
+        this.ws.close();
+      } catch {
+        // ignore close errors
+      }
+      this.ws = null;
+    }
+    this.connect();
+  }
+
   public connect(): void {
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
+    this.clearTimers();
     this.closedManually = false;
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${proto}//${window.location.host}/ws`;
+    const url = resolveWebSocketUrl();
+
+    this.events.onStatusChange(
+      this.retryCount > 0 || this.hasEverConnected ? 'reconnecting' : 'connecting',
+      this.clientId,
+      null
+    );
 
     try {
       const ws = new WebSocket(url);
       this.ws = ws;
 
+      this.connectTimeout = window.setTimeout(() => {
+        if (ws.readyState === WebSocket.CONNECTING) {
+          ws.close();
+        }
+      }, CONNECT_TIMEOUT_MS);
+
       ws.onopen = () => {
-        this.events.onStatusChange(true, this.clientId);
+        if (this.connectTimeout !== null) {
+          clearTimeout(this.connectTimeout);
+          this.connectTimeout = null;
+        }
+        this.retryCount = 0;
+        this.hasEverConnected = true;
+        this.events.onStatusChange('connected', this.clientId, null);
       };
 
       ws.onmessage = (ev) => {
@@ -51,7 +119,7 @@ export class MultiplayerClient {
         const type = msg.type;
         if (type === 'welcome') {
           this.clientId = typeof msg.clientId === 'string' ? msg.clientId : null;
-          this.events.onStatusChange(true, this.clientId);
+          this.events.onStatusChange('connected', this.clientId, null);
           if (Array.isArray(msg.rooms)) {
             this.events.onRoomsList(msg.rooms as MultiplayerRoomSummary[]);
           }
@@ -72,17 +140,41 @@ export class MultiplayerClient {
       };
 
       ws.onclose = () => {
-        this.events.onStatusChange(false, this.clientId);
-        if (!this.closedManually) {
-          this.reconnectTimer = window.setTimeout(() => this.connect(), 2500);
+        if (this.connectTimeout !== null) {
+          clearTimeout(this.connectTimeout);
+          this.connectTimeout = null;
+        }
+        if (this.ws === ws) {
+          this.ws = null;
+        }
+        if (this.closedManually) {
+          this.events.onStatusChange('offline', null, null);
+          return;
+        }
+
+        this.retryCount += 1;
+        if (this.retryCount <= MAX_AUTO_RETRIES) {
+          this.events.onStatusChange('reconnecting', this.clientId, null);
+          const delayMs = 1200 * Math.pow(2, this.retryCount - 1);
+          this.reconnectTimer = window.setTimeout(() => this.connect(), delayMs);
+        } else {
+          this.events.onStatusChange(
+            'offline',
+            null,
+            `Could not reach the multiplayer lobby server (${url}).`
+          );
         }
       };
 
       ws.onerror = () => {
-        // Error triggers onclose which handles graceful reconnect
+        // Error triggers onclose which handles bounded backoff & offline transition
       };
     } catch {
-      this.events.onStatusChange(false, null);
+      this.events.onStatusChange(
+        'offline',
+        null,
+        `WebSocket connections are blocked or unsupported for ${url}.`
+      );
     }
   }
 
@@ -140,10 +232,7 @@ export class MultiplayerClient {
 
   public disconnect(): void {
     this.closedManually = true;
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
+    this.clearTimers();
     this.ws?.close();
     this.ws = null;
   }

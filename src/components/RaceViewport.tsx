@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Camera,
   ChevronDown,
   ChevronUp,
   Flag,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   Trophy,
   Volume2,
@@ -114,40 +116,57 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [isNewRecord, setIsNewRecord] = useState(false);
   const [savingRecord, setSavingRecord] = useState(false);
+  const [webglError, setWebglError] = useState<string | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
 
-  // Mount WebGL racing engine once per race session
+  // Mount WebGL racing engine once per race session (or on manual retry)
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
 
-    const engine = new JetSkiRaceEngine({
-      container,
-      trackId,
-      mode,
-      lapsOverride,
-      localPlayerId,
-      localRacerName,
-      localCraft,
-      fillBots,
-      waveEpochOffsetSec,
-      ghostSamples,
-      onTelemetry: (t) => setTelemetry(t),
-      onFinish: (results, recordedGhost) => {
-        setSavingRecord(true);
-        void onFinishRef.current(results, recordedGhost)
-          .then((res) => setIsNewRecord(res.newRecord))
-          .finally(() => setSavingRecord(false));
-      },
-      onSendNetworkState: (pkt) => {
-        onSendRef.current?.(pkt);
-      },
-    });
-    engineRef.current = engine;
+    setWebglError(null);
+    let engine: JetSkiRaceEngine | null = null;
+    try {
+      engine = new JetSkiRaceEngine({
+        container,
+        trackId,
+        mode,
+        lapsOverride,
+        localPlayerId,
+        localRacerName,
+        localCraft,
+        fillBots,
+        waveEpochOffsetSec,
+        ghostSamples,
+        onTelemetry: (t) => setTelemetry(t),
+        onFinish: (results, recordedGhost) => {
+          setSavingRecord(true);
+          void onFinishRef.current(results, recordedGhost)
+            .then((res) => setIsNewRecord(res.newRecord))
+            .finally(() => setSavingRecord(false));
+        },
+        onSendNetworkState: (pkt) => {
+          onSendRef.current?.(pkt);
+        },
+      });
+      engineRef.current = engine;
+    } catch (err) {
+      engineRef.current = null;
+      const detail = err instanceof Error ? err.message : 'Unable to initialize WebGL context.';
+      setWebglError(detail);
+      const handleEsc = (e: KeyboardEvent) => {
+        if (e.code === 'Escape') onExit();
+      };
+      window.addEventListener('keydown', handleEsc);
+      return () => {
+        window.removeEventListener('keydown', handleEsc);
+      };
+    }
 
     // Sync incoming remote multiplayer packets into the 3D engine at 20Hz
     const syncInterval = window.setInterval(() => {
       if (remoteRacersRef.current.length > 0) {
-        engine.updateRemoteRacers(remoteRacersRef.current);
+        engine?.updateRemoteRacers(remoteRacersRef.current);
       }
     }, 50);
 
@@ -155,7 +174,7 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
       if (e.code === 'Escape') {
         setPaused((prev) => {
           const next = !prev;
-          engine.setPaused(next);
+          engine?.setPaused(next);
           return next;
         });
       } else if (e.code === 'KeyH') {
@@ -167,12 +186,12 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
     return () => {
       window.clearInterval(syncInterval);
       window.removeEventListener('keydown', handleGlobalKey);
-      engine.dispose();
+      engine?.dispose();
       engineRef.current = null;
     };
     // Intentionally scoped to race session parameters so UI state updates never recreate WebGL
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trackId, mode, lapsOverride]);
+  }, [trackId, mode, lapsOverride, retryKey]);
 
   const togglePause = () => {
     setPaused((prev) => {
@@ -211,6 +230,48 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
   }, [trackGeom]);
 
   const localFinish = telemetry.results.find((r) => r.isLocal);
+
+  if (webglError) {
+    return (
+      <div className="fixed inset-x-0 top-16 bottom-0 z-20 bg-[#09131c]/95 backdrop-blur-sm flex items-center justify-center p-6">
+        <div ref={mountRef} className="hidden" />
+        <div className="max-w-lg w-full bg-[#0f1e2c] border border-white/15 rounded-xl p-7 text-center space-y-4 shadow-2xl">
+          <AlertTriangle className="w-10 h-10 text-amber-400 mx-auto" />
+          <div>
+            <div className="text-xs font-medium text-cyan-400">
+              {track.name} · {mode === 'time_trial' ? 'Time Trial' : mode === 'tournament' ? 'Tournament' : 'Championship Race'}
+            </div>
+            <h2 className="font-display text-2xl font-bold text-white mt-1">
+              3D Race Viewport Unavailable
+            </h2>
+          </div>
+          <p className="text-sm text-slate-300 leading-relaxed">
+            WebGL could not be initialized in this browser session, so the 3D water engine could not start. Enable hardware acceleration or try a WebGL2-capable browser, or continue using the menus above.
+          </p>
+          <div className="text-xs font-mono text-slate-400 bg-[#09131c] border border-white/10 rounded-lg px-3 py-2 break-words">
+            {webglError}
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => setRetryKey((k) => k + 1)}
+              className="px-4 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 text-white text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Retry 3D Engine</span>
+            </button>
+            <button
+              type="button"
+              onClick={onExit}
+              className="px-5 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-sm font-semibold transition-colors cursor-pointer"
+            >
+              Return to Menu
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-40 bg-[#09131c] select-none overflow-hidden">

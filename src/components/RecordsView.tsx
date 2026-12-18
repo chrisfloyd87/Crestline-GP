@@ -95,8 +95,14 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                 </div>
                 <div className="flex items-center justify-between pt-1.5 border-t border-white/5">
                   <span className="text-slate-400">Global #1</span>
-                  <span className="font-mono font-semibold text-amber-400 tabular-nums">
-                    {trackBest ? formatRaceTime(trackBest.totalTimeMs) : formatRaceTime(track.parTimeMs)}
+                  <span className={`font-mono font-semibold tabular-nums ${trackBest ? 'text-amber-400' : 'text-slate-400'}`}>
+                    {trackBest ? formatRaceTime(trackBest.totalTimeMs) : '--:--.---'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500">Par Target</span>
+                  <span className="font-mono text-slate-400 tabular-nums">
+                    {formatRaceTime(track.parTimeMs)}
                   </span>
                 </div>
               </div>

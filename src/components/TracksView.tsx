@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Play, Timer, Trophy, Waves } from 'lucide-react';
 import { TRACKS, type TrackConfig } from '../game/tracks';
 import {
@@ -8,6 +8,70 @@ import {
   type TrackRecord,
   type WatercraftConfig,
 } from '../types';
+
+interface TrackPreviewImageProps {
+  src: string;
+  alt: string;
+  fallbackTitle?: string;
+  compact?: boolean;
+  className?: string;
+}
+
+const TrackPreviewImage: React.FC<TrackPreviewImageProps> = ({
+  src,
+  alt,
+  fallbackTitle,
+  compact = false,
+  className = '',
+}) => {
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setLoaded(true);
+    } else {
+      setLoaded(false);
+    }
+  }, [src]);
+
+  if (failed) {
+    return (
+      <div className="w-full h-full bg-gradient-to-br from-cyan-900 via-[#0f1e2c] to-slate-950 flex flex-col items-center justify-center p-6 text-center">
+        <Waves className={compact ? 'w-8 h-8 text-cyan-400' : 'w-12 h-12 text-cyan-400 mb-3'} />
+        {fallbackTitle && (
+          <div className="font-display text-2xl font-bold text-white">{fallbackTitle}</div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <div
+        aria-hidden="true"
+        className={`absolute inset-0 bg-gradient-to-br from-[#122c42] via-[#0d1f30] to-[#09131c] transition-opacity duration-300 ${
+          loaded ? 'opacity-0 pointer-events-none' : 'opacity-100 animate-pulse'
+        }`}
+      />
+      <img
+        ref={imgRef}
+        src={src}
+        alt={alt}
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onLoad={() => setLoaded(true)}
+        onError={() => setFailed(true)}
+        className={`w-full h-full object-cover transition-opacity duration-300 ${
+          loaded ? 'opacity-100' : 'opacity-0'
+        } ${className}`}
+      />
+    </>
+  );
+};
 
 interface TracksViewProps {
   craft: WatercraftConfig;
@@ -27,7 +91,6 @@ export const TracksView: React.FC<TracksViewProps> = ({
   onOpenGarage,
 }) => {
   const [selectedId, setSelectedId] = useState<TrackId>('dolphin-cove');
-  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
   const featured: TrackConfig = TRACKS.find((t) => t.id === selectedId) ?? TRACKS[0];
 
@@ -45,20 +108,11 @@ export const TracksView: React.FC<TracksViewProps> = ({
       {/* Hero Featured Course Split */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
         <div className="lg:col-span-7 relative rounded-xl overflow-hidden border border-white/10 bg-[#0f1e2c] min-h-[340px]">
-          {!failedImages[featured.id] ? (
-            <img
-              src={featured.imageUrl}
-              alt={`${featured.name} jet ski circuit`}
-              referrerPolicy="no-referrer"
-              onError={() => setFailedImages((prev) => ({ ...prev, [featured.id]: true }))}
-              className="w-full h-full object-cover"
-            />
-          ) : (
-            <div className="w-full h-full bg-gradient-to-br from-cyan-900 via-[#0f1e2c] to-slate-950 flex flex-col items-center justify-center p-8 text-center">
-              <Waves className="w-12 h-12 text-cyan-400 mb-3" />
-              <div className="font-display text-2xl font-bold text-white">{featured.name}</div>
-            </div>
-          )}
+          <TrackPreviewImage
+            src={featured.imageUrl}
+            alt={`${featured.name} jet ski circuit`}
+            fallbackTitle={featured.name}
+          />
           <div className="absolute inset-0 bg-gradient-to-t from-[#09131c]/95 via-[#09131c]/35 to-transparent" />
           <div className="absolute bottom-0 left-0 right-0 p-6 sm:p-8">
             <div className="text-xs font-medium text-cyan-300 flex flex-wrap items-center gap-2">
@@ -108,11 +162,11 @@ export const TracksView: React.FC<TracksViewProps> = ({
             <div className="border-t border-white/10 pt-5 grid grid-cols-2 gap-4">
               <div>
                 <div className="text-xs text-slate-400">Track Record</div>
-                <div className="font-mono text-lg font-bold text-amber-400 tabular-nums mt-1">
-                  {featuredStats.topGlobal ? formatRaceTime(featuredStats.topGlobal.totalTimeMs) : formatRaceTime(featured.parTimeMs)}
+                <div className={`font-mono text-lg font-bold tabular-nums mt-1 ${featuredStats.topGlobal ? 'text-amber-400' : 'text-slate-300'}`}>
+                  {featuredStats.topGlobal ? formatRaceTime(featuredStats.topGlobal.totalTimeMs) : '--:--.---'}
                 </div>
                 <div className="text-xs text-slate-400 mt-0.5 truncate">
-                  {featuredStats.topGlobal ? featuredStats.topGlobal.racerName : 'Course Par Target'}
+                  {featuredStats.topGlobal ? featuredStats.topGlobal.racerName : `Par Target ${formatRaceTime(featured.parTimeMs)}`}
                 </div>
               </div>
               <div>
@@ -189,20 +243,13 @@ export const TracksView: React.FC<TracksViewProps> = ({
                     : 'border-white/10 hover:border-white/25'
                 }`}
               >
-                <div className="relative aspect-16/9 overflow-hidden bg-slate-900">
-                  {!failedImages[track.id] ? (
-                    <img
-                      src={track.imageUrl}
-                      alt={track.name}
-                      referrerPolicy="no-referrer"
-                      onError={() => setFailedImages((prev) => ({ ...prev, [track.id]: true }))}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                    />
-                  ) : (
-                    <div className="w-full h-full bg-gradient-to-br from-cyan-950 to-slate-950 flex items-center justify-center">
-                      <Waves className="w-8 h-8 text-cyan-400" />
-                    </div>
-                  )}
+                <div className="relative aspect-16/9 overflow-hidden bg-[#0c1b29]">
+                  <TrackPreviewImage
+                    src={track.imageUrl}
+                    alt={track.name}
+                    compact
+                    className="group-hover:scale-105 transition-[opacity,transform] duration-300"
+                  />
                   <div className="absolute inset-0 bg-gradient-to-t from-[#09131c]/85 via-transparent to-transparent" />
                   <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-xs text-slate-200">
                     <span>{track.difficulty}</span>

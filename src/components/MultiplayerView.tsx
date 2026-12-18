@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Check, LogOut, Play, Plus, Users, Wifi, WifiOff } from 'lucide-react';
+import { Check, ChevronDown, LogOut, Play, Plus, RefreshCw, Users, Wifi, WifiOff } from 'lucide-react';
 import { getTrackById, TRACKS } from '../game/tracks';
+import type { MultiplayerConnectionStatus } from '../services/multiplayerClient';
 import {
   HULL_SPECS,
   type MultiplayerRoomSummary,
@@ -8,11 +9,14 @@ import {
 } from '../types';
 
 interface MultiplayerViewProps {
-  connected: boolean;
+  status: MultiplayerConnectionStatus;
+  statusReason: string | null;
   clientId: string | null;
   rooms: MultiplayerRoomSummary[];
   currentRoom: MultiplayerRoomSummary | null;
   errorMsg: string | null;
+  onRetryConnect: () => void;
+  onPlaySolo: () => void;
   onCreateRoom: (params: { name: string; trackId: TrackId; laps: number; fillBots: boolean }) => void;
   onJoinRoom: (roomId: string) => void;
   onLeaveRoom: () => void;
@@ -22,11 +26,14 @@ interface MultiplayerViewProps {
 }
 
 export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
-  connected,
+  status,
+  statusReason,
   clientId,
   rooms,
   currentRoom,
   errorMsg,
+  onRetryConnect,
+  onPlaySolo,
   onCreateRoom,
   onJoinRoom,
   onLeaveRoom,
@@ -39,6 +46,7 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
   const [laps, setLaps] = useState(3);
   const [fillBots, setFillBots] = useState(true);
 
+  const connected = status === 'connected';
   const isHost = currentRoom && clientId ? currentRoom.hostId === clientId : false;
   const localPlayer = currentRoom && clientId
     ? currentRoom.players.find((p) => p.clientId === clientId)
@@ -46,6 +54,7 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
 
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!connected) return;
     onCreateRoom({
       name: roomName.trim() || 'Open Water GP',
       trackId,
@@ -63,20 +72,72 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
             Real-time WebSocket lobbies with synchronized ocean waves across every competitor.
           </p>
         </div>
-        <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
-          {connected ? (
+        <div className="flex items-center gap-3 text-xs font-medium text-slate-300">
+          {status === 'connected' && (
             <>
               <Wifi className="w-4 h-4 text-emerald-400" />
               <span>Lobby Server Connected</span>
             </>
-          ) : (
+          )}
+          {status === 'connecting' && (
+            <>
+              <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-pulse" />
+              <span>Connecting to Lobby Server...</span>
+            </>
+          )}
+          {status === 'reconnecting' && (
             <>
               <WifiOff className="w-4 h-4 text-amber-400" />
               <span>Reconnecting to Lobby Server...</span>
             </>
           )}
+          {status === 'offline' && (
+            <>
+              <WifiOff className="w-4 h-4 text-red-400" />
+              <span className="text-red-300">Lobby Server Offline</span>
+              <button
+                type="button"
+                onClick={onRetryConnect}
+                className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-white/15 text-slate-100 flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Retry</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
+
+      {status === 'offline' && (
+        <div className="bg-amber-950/35 border border-amber-400/35 rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1 max-w-2xl">
+            <div className="text-sm font-semibold text-amber-200">
+              Multiplayer Lobby Server Unavailable
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {statusReason ?? 'Could not connect to the real-time WebSocket lobby server.'}{' '}
+              Online rooms require the Node/Express WebSocket server (<code className="font-mono text-amber-200/90">/ws</code>) to be running. You can retry the connection or jump into a solo championship race against AI rivals.
+            </p>
+          </div>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={onRetryConnect}
+              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry Connection</span>
+            </button>
+            <button
+              type="button"
+              onClick={onPlaySolo}
+              className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              Race Solo vs AI
+            </button>
+          </div>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="bg-red-950/60 border border-red-400/40 rounded-lg px-4 py-3 text-sm text-red-200">
@@ -156,19 +217,22 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
                   <label htmlFor="lobby-track-select" className="block text-xs text-slate-400 mb-1.5">
                     Circuit
                   </label>
-                  <select
-                    id="lobby-track-select"
-                    disabled={!isHost}
-                    value={currentRoom.trackId}
-                    onChange={(e) => onUpdateRoomConfig({ trackId: e.target.value as TrackId })}
-                    className="w-full px-3 py-2 rounded-lg bg-[#0f1e2c] border border-white/15 text-sm text-white disabled:opacity-60"
-                  >
-                    {TRACKS.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.name} ({t.difficulty})
-                      </option>
-                    ))}
-                  </select>
+                  <div className="relative">
+                    <select
+                      id="lobby-track-select"
+                      disabled={!isHost}
+                      value={currentRoom.trackId}
+                      onChange={(e) => onUpdateRoomConfig({ trackId: e.target.value as TrackId })}
+                      className="w-full appearance-none pl-3 pr-10 py-2 rounded-lg bg-[#0f1e2c] border border-white/15 text-sm text-white disabled:opacity-60 focus:outline-none focus:border-cyan-400"
+                    >
+                      {TRACKS.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} ({t.difficulty})
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="pointer-events-none w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-between gap-3">
@@ -314,18 +378,21 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
                 <label htmlFor="mp-track-select" className="block text-xs font-medium text-slate-400 mb-1.5">
                   Starting Circuit
                 </label>
-                <select
-                  id="mp-track-select"
-                  value={trackId}
-                  onChange={(e) => setTrackId(e.target.value as TrackId)}
-                  className="w-full px-3 py-2 rounded-lg bg-[#09131c] border border-white/15 text-sm text-white focus:outline-none focus:border-cyan-400"
-                >
-                  {TRACKS.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name} — {t.swellLabel}
-                    </option>
-                  ))}
-                </select>
+                <div className="relative">
+                  <select
+                    id="mp-track-select"
+                    value={trackId}
+                    onChange={(e) => setTrackId(e.target.value as TrackId)}
+                    className="w-full appearance-none pl-3 pr-10 py-2 rounded-lg bg-[#09131c] border border-white/15 text-sm text-white focus:outline-none focus:border-cyan-400"
+                  >
+                    {TRACKS.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} — {t.swellLabel}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="pointer-events-none w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                </div>
               </div>
 
               <div className="flex items-center justify-between gap-3">
@@ -361,10 +428,16 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
               <button
                 type="submit"
                 disabled={!connected}
-                className="w-full py-3 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                className="w-full py-3 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                <span>Create Room</span>
+                <span>
+                  {connected
+                    ? 'Create Room'
+                    : status === 'offline'
+                      ? 'Lobby Server Offline'
+                      : 'Connecting to Lobby...'}
+                </span>
               </button>
             </form>
           </section>
