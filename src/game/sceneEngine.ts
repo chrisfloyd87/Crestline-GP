@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   buildTrackData,
   getTrackById,
@@ -17,6 +16,20 @@ import {
 } from './waterPhysics';
 import { buildWatercraftRig, type WatercraftRig } from './watercraftMesh';
 import { RaceAudioEngine } from './audioEngine';
+import {
+  OCEAN_FINE_CELL,
+  WAVE_GLSL,
+  bindWaveUniforms,
+  buildOceanGeometry,
+  createWaveUniforms,
+  type WaveUniforms,
+} from './waveShader';
+import {
+  HARD_WALL_FACTOR,
+  SOFT_WALL_FACTOR,
+  buildRaceDayDecor,
+  type RaceDayDecor,
+} from './raceDayDecor';
 import type {
   GhostSample,
   HullId,
@@ -79,6 +92,9 @@ interface BuoyVisual {
   group: THREE.Group;
   beaconMesh: THREE.Mesh;
   arrowGroup: THREE.Group;
+  arrowMat: THREE.MeshStandardMaterial;
+  beam: THREE.Mesh;
+  pennant: THREE.Mesh;
   side: 'left' | 'right';
   x: number;
   z: number;
@@ -130,14 +146,17 @@ export class JetSkiRaceEngine {
   private audio = new RaceAudioEngine();
 
   private oceanMesh!: THREE.Mesh;
-  private oceanUniforms: {
-    uTime: { value: number };
-    uWaveParams: { value: THREE.Vector4[] };
-    uWaveDirs: { value: THREE.Vector2[] };
-    uDeepColor: { value: THREE.Color };
-    uShallowColor: { value: THREE.Color };
-    uFoamColor: { value: THREE.Color };
-  } | null = null;
+  private waveUniforms!: WaveUniforms;
+  private decor: RaceDayDecor | null = null;
+  private sun!: THREE.DirectionalLight;
+  private sunOffset = new THREE.Vector3();
+
+  // Smoothing state (Wave Race-style feel)
+  private smoothSteer = 0;
+  private camYaw = 0;
+  private camBaseY = 0;
+  private camRoll = 0;
+  private camShake = 0;
 
   private localState!: CraftPhysicsState;
   private localRig!: WatercraftRig;
@@ -223,16 +242,20 @@ export class JetSkiRaceEngine {
     this.scene.background = new THREE.Color(this.track.skyHorizonHex);
     this.scene.fog = new THREE.FogExp2(this.track.fogHex, this.track.fogDensity);
 
-    // Studio environment reflection map
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
-
     this.camera = new THREE.PerspectiveCamera(64, width / height, 0.25, 1100);
+    this.waveUniforms = createWaveUniforms(this.track, this.waveClock);
 
     this.buildSkyAndLighting();
     this.buildGerstnerOcean();
     this.buildTrackEnvironment();
+    this.decor = buildRaceDayDecor({
+      scene: this.scene,
+      track: this.track,
+      trackGeom: this.trackGeom,
+      waveUniforms: this.waveUniforms,
+      lowDetail: this.isSoftwareGl,
+      maxAnisotropy: this.renderer.capabilities.getMaxAnisotropy(),
+    });
     this.buildParticles();
     this.spawnRacers();
 
@@ -294,68 +317,62 @@ export class JetSkiRaceEngine {
     const skyDome = new THREE.Mesh(skyGeo, skyMat);
     this.scene.add(skyDome);
 
-    // Warm key sun light + cool hemisphere fill
+    // Outdoor sky reflection map (replaces indoor RoomEnvironment)
+    const skyScene = new THREE.Scene();
+    const envDome = new THREE.Mesh(new THREE.SphereGeometry(50, 16, 12), skyMat);
+    skyScene.add(envDome);
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(skyScene, 0, 1, 1000).texture;
+    pmrem.dispose();
+    envDome.geometry.dispose();
+
+    // Warm key sun light that tracks the player for crisp shadows anywhere on the track
+    this.sunOffset.set(...this.track.sunPosition).normalize().multiplyScalar(200);
     const sun = new THREE.DirectionalLight(this.track.sunColorHex, this.track.sunIntensity);
-    sun.position.set(...this.track.sunPosition);
+    sun.position.copy(this.sunOffset);
     sun.castShadow = !this.isSoftwareGl;
     sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.near = 20;
-    sun.shadow.camera.far = 520;
-    sun.shadow.camera.left = -160;
-    sun.shadow.camera.right = 160;
-    sun.shadow.camera.top = 160;
-    sun.shadow.camera.bottom = -160;
-    sun.shadow.bias = -0.0005;
-    sun.shadow.normalBias = 0.03;
+    sun.shadow.camera.near = 40;
+    sun.shadow.camera.far = 420;
+    sun.shadow.camera.left = -60;
+    sun.shadow.camera.right = 60;
+    sun.shadow.camera.top = 60;
+    sun.shadow.camera.bottom = -60;
+    sun.shadow.bias = -0.0004;
+    sun.shadow.normalBias = 0.025;
     this.scene.add(sun);
+    this.scene.add(sun.target);
+    this.sun = sun;
 
     const hemi = new THREE.HemisphereLight(this.track.hemiSkyHex, this.track.hemiGroundHex, 1.05);
     this.scene.add(hemi);
   }
 
   private buildGerstnerOcean(): void {
-    // High-resolution ocean grid centered dynamically around the player in world-snapped steps
-    const segments = 128;
-    const size = 960;
-    const oceanGeo = new THREE.PlaneGeometry(size, size, segments, segments);
-    oceanGeo.rotateX(-Math.PI / 2);
+    // Variable-density ocean grid centered dynamically around the player in world-snapped steps
+    const oceanGeo = buildOceanGeometry(this.isSoftwareGl);
 
-    const waveParams = this.track.waves.map(
-      (w) => new THREE.Vector4(w.amplitude, w.wavelength, w.steepness, w.speed)
-    );
-    const waveDirs = this.track.waves.map((w) => new THREE.Vector2(w.dirX, w.dirZ));
-
-    const uniforms = {
-      uTime: { value: this.waveClock },
-      uWaveParams: { value: waveParams },
-      uWaveDirs: { value: waveDirs },
+    const colorUniforms = {
       uDeepColor: { value: new THREE.Color(this.track.waterDeepHex) },
       uShallowColor: { value: new THREE.Color(this.track.waterShallowHex) },
       uFoamColor: { value: new THREE.Color(this.track.waterFoamHex) },
     };
-    this.oceanUniforms = uniforms;
 
     const oceanMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(this.track.waterDeepHex),
-      roughness: 0.16,
-      metalness: 0.22,
+      roughness: 0.08,
+      metalness: 0.14,
     });
 
     oceanMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = uniforms.uTime;
-      shader.uniforms.uWaveParams = uniforms.uWaveParams;
-      shader.uniforms.uWaveDirs = uniforms.uWaveDirs;
-      shader.uniforms.uDeepColor = uniforms.uDeepColor;
-      shader.uniforms.uShallowColor = uniforms.uShallowColor;
-      shader.uniforms.uFoamColor = uniforms.uFoamColor;
+      bindWaveUniforms(shader, this.waveUniforms);
+      shader.uniforms.uDeepColor = colorUniforms.uDeepColor;
+      shader.uniforms.uShallowColor = colorUniforms.uShallowColor;
+      shader.uniforms.uFoamColor = colorUniforms.uFoamColor;
 
       shader.vertexShader =
         `
-        uniform float uTime;
-        uniform vec4 uWaveParams[4];
-        uniform vec2 uWaveDirs[4];
-        varying float vWaveHeight;
-        varying float vFoam;
+        ${WAVE_GLSL}
         varying vec3 vWorldPos;
         ` + shader.vertexShader;
 
@@ -364,30 +381,10 @@ export class JetSkiRaceEngine {
         `
         #include <beginnormal_vertex>
         vec4 worldBase = modelMatrix * vec4(position, 1.0);
-        float wH = 0.0;
-        float dX = 0.0;
-        float dZ = 0.0;
-        float wFoam = 0.0;
-        for (int i = 0; i < 4; i++) {
-          vec4 wp = uWaveParams[i];
-          vec2 wd = uWaveDirs[i];
-          float k = 6.2831853 / wp.y;
-          float c = sqrt(9.81 / k) * wp.w;
-          float phase = k * (wd.x * worldBase.x + wd.y * worldBase.z) - c * k * uTime;
-          float sP = sin(phase);
-          float cP = cos(phase);
-          float sharp = 1.0 + wp.z * 0.35 * cP;
-          wH += wp.x * sP * sharp;
-          float deriv = wp.x * k * (cP + wp.z * 0.35 * (cP * cP - sP * sP));
-          dX += deriv * wd.x;
-          dZ += deriv * wd.y;
-          if (sP > 0.35) {
-            wFoam += (sP - 0.35) * wp.z * 1.15;
-          }
-        }
-        objectNormal = normalize(vec3(-dX, 1.0, -dZ));
-        vWaveHeight = wH;
-        vFoam = clamp(wFoam, 0.0, 1.0);
+        float vCamDist = length(worldBase.xz - cameraPosition.xz);
+        float vFoamTmp = 0.0;
+        vec3 vWave = crestWave(worldBase.xz, vCamDist, vFoamTmp);
+        objectNormal = normalize(vec3(-vWave.y, 1.0, -vWave.z));
         `
       );
 
@@ -395,18 +392,17 @@ export class JetSkiRaceEngine {
         '#include <begin_vertex>',
         `
         #include <begin_vertex>
-        transformed.y += wH;
+        transformed.y += vWave.x;
         vWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
         `
       );
 
       shader.fragmentShader =
         `
+        ${WAVE_GLSL}
         uniform vec3 uDeepColor;
         uniform vec3 uShallowColor;
         uniform vec3 uFoamColor;
-        varying float vWaveHeight;
-        varying float vFoam;
         varying vec3 vWorldPos;
         ` + shader.fragmentShader;
 
@@ -414,13 +410,35 @@ export class JetSkiRaceEngine {
         '#include <color_fragment>',
         `
         #include <color_fragment>
-        float crestMix = smoothstep(-0.6, 1.2, vWaveHeight);
-        vec3 waterCol = mix(uDeepColor, uShallowColor, crestMix * 0.85);
-        // Subtle fine procedural surface shimmer
-        float ripple = sin(vWorldPos.x * 0.55 + vWorldPos.z * 0.42) * cos(vWorldPos.x * 0.31 - vWorldPos.z * 0.67);
-        waterCol += uShallowColor * ripple * 0.05;
-        float foamMask = smoothstep(0.32, 0.92, vFoam + ripple * 0.08);
-        diffuseColor.rgb = mix(waterCol, uFoamColor, foamMask * 0.78);
+        float camDist = length(vWorldPos.xz - cameraPosition.xz);
+        float fFoam = 0.0;
+        vec3 w = crestWave(vWorldPos.xz, camDist, fFoam);
+
+        // High-frequency surface ripples that fade cleanly with distance
+        float detFade = 1.0 - smoothstep(25.0, 140.0, camDist);
+        float p1 = vWorldPos.x * 0.92 + vWorldPos.z * 0.54 - uTime * 2.4;
+        float p2 = vWorldPos.x * -0.48 + vWorldPos.z * 1.15 - uTime * 1.9;
+        float p3 = vWorldPos.x * 1.65 - vWorldPos.z * 1.32 + uTime * 2.9;
+        float rDx = (cos(p1) * 0.042 - cos(p2) * 0.028 + cos(p3) * 0.022) * detFade;
+        float rDz = (cos(p1) * 0.025 + cos(p2) * 0.048 - cos(p3) * 0.018) * detFade;
+        vec3 oceanN = normalize(vec3(-(w.y + rDx), 1.0, -(w.z + rDz)));
+
+        float crestMix = smoothstep(-0.65, 1.25, w.x);
+        vec3 waterCol = mix(uDeepColor, uShallowColor, crestMix * 0.88);
+        // Subtle subsurface turquoise glow on backlit wave crests
+        float sss = smoothstep(0.25, 1.35, w.x) * (0.4 + 0.6 * detFade);
+        waterCol += uShallowColor * sss * 0.22;
+        float rippleShimmer = (sin(p1) + sin(p2)) * 0.5 * detFade;
+        float foamMask = smoothstep(0.30, 0.88, fFoam + rippleShimmer * 0.09);
+        diffuseColor.rgb = mix(waterCol, uFoamColor, foamMask * 0.82);
+        `
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <normal_fragment_maps>',
+        `
+        #include <normal_fragment_maps>
+        normal = normalize((viewMatrix * vec4(oceanN, 0.0)).xyz);
         `
       );
     };
@@ -490,56 +508,40 @@ export class JetSkiRaceEngine {
 
     this.scene.add(archGroup);
 
-    // 2. Floating Course Boundary Guide Markers (subtle floating rope buoys along outer edges)
-    const guideGeo = new THREE.SphereGeometry(0.55, 8, 8);
-    const guideMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.45 });
-    const guideCount = this.trackGeom.samples.length * 2;
-    const guideInstanced = new THREE.InstancedMesh(guideGeo, guideMat, guideCount);
-    guideInstanced.frustumCulled = false;
-    let gIdx = 0;
-    for (let i = 0; i < this.trackGeom.samples.length; i++) {
-      if (i % 3 !== 0) continue;
-      const s = this.trackGeom.samples[i];
-      const rightX = -s.dz;
-      const rightZ = s.dx;
-      for (const side of [-1, 1]) {
-        const gx = s.x + rightX * side * (this.track.courseWidth * 0.65);
-        const gz = s.z + rightZ * side * (this.track.courseWidth * 0.65);
-        _dummy.position.set(gx, 0.2, gz);
-        _dummy.rotation.set(0, 0, 0);
-        _dummy.scale.set(1, 0.7, 1);
-        _dummy.updateMatrix();
-        guideInstanced.setMatrixAt(gIdx++, _dummy.matrix);
-      }
-    }
-    guideInstanced.count = gIdx;
-    guideInstanced.instanceMatrix.needsUpdate = true;
-    this.scene.add(guideInstanced);
-
-    // 3. Red & Yellow Wave Race Slalom Buoys (Composite 4-part models)
-    const redMat = new THREE.MeshPhysicalMaterial({ color: 0xef4444, roughness: 0.24, clearcoat: 0.7 });
-    const yellowMat = new THREE.MeshPhysicalMaterial({ color: 0xfacc15, roughness: 0.24, clearcoat: 0.7 });
+    // 2. Red & Yellow Wave Race Slalom Buoys (High-visibility 1.35x scale with flagpole, pennant & light beam)
+    const redMat = new THREE.MeshPhysicalMaterial({ color: 0xef4444, roughness: 0.22, clearcoat: 0.75 });
+    const yellowMat = new THREE.MeshPhysicalMaterial({ color: 0xfacc15, roughness: 0.22, clearcoat: 0.75 });
     const stripeWhite = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 });
     const darkBaseMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.75 });
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.65 });
 
     const coneGeo = new THREE.CylinderGeometry(0.28, 1.05, 2.5, 12);
     const floatRingGeo = new THREE.TorusGeometry(1.02, 0.22, 8, 16);
     floatRingGeo.rotateX(Math.PI / 2);
     const bandGeo = new THREE.CylinderGeometry(0.64, 0.82, 0.45, 12);
-    const beaconGeo = new THREE.SphereGeometry(0.32, 10, 10);
+    const beaconGeo = new THREE.SphereGeometry(0.34, 10, 10);
+    const poleGeo = new THREE.CylinderGeometry(0.055, 0.075, 4.4, 8);
+    const pennantShape = new THREE.Shape();
+    pennantShape.moveTo(0, 0.52);
+    pennantShape.lineTo(1.75, 0);
+    pennantShape.lineTo(0, -0.52);
+    pennantShape.closePath();
+    const pennantGeo = new THREE.ShapeGeometry(pennantShape);
+    const beamGeo = new THREE.CylinderGeometry(0.22, 1.35, 38, 12, 1, true);
+    beamGeo.translate(0, 19, 0);
 
-    // Floating directional chevron above active buoy
+    // Floating directional chevron above active buoys
     const arrowShape = new THREE.Shape();
-    arrowShape.moveTo(0, 0.85);
-    arrowShape.lineTo(1.2, 0);
-    arrowShape.lineTo(0, -0.85);
-    arrowShape.lineTo(0, -0.35);
-    arrowShape.lineTo(-0.95, -0.35);
-    arrowShape.lineTo(-0.95, 0.35);
-    arrowShape.lineTo(0, 0.35);
+    arrowShape.moveTo(0, 0.92);
+    arrowShape.lineTo(1.3, 0);
+    arrowShape.lineTo(0, -0.92);
+    arrowShape.lineTo(0, -0.38);
+    arrowShape.lineTo(-1.05, -0.38);
+    arrowShape.lineTo(-1.05, 0.38);
+    arrowShape.lineTo(0, 0.38);
     arrowShape.closePath();
     const arrowGeo = new THREE.ExtrudeGeometry(arrowShape, {
-      depth: 0.2,
+      depth: 0.22,
       bevelEnabled: true,
       bevelSize: 0.05,
       bevelThickness: 0.05,
@@ -549,42 +551,79 @@ export class JetSkiRaceEngine {
     this.buoys = this.trackGeom.buoys.map((b) => {
       const group = new THREE.Group();
       const bodyMat = b.side === 'right' ? redMat : yellowMat;
+      const isRight = b.side === 'right';
+
+      const bodyGroup = new THREE.Group();
+      bodyGroup.scale.setScalar(1.35);
 
       const ring = new THREE.Mesh(floatRingGeo, darkBaseMat);
       ring.position.y = 0.05;
-      group.add(ring);
+      bodyGroup.add(ring);
 
       const cone = new THREE.Mesh(coneGeo, bodyMat);
       cone.position.y = 1.25;
       cone.castShadow = true;
-      group.add(cone);
+      bodyGroup.add(cone);
 
       const band = new THREE.Mesh(bandGeo, stripeWhite);
       band.position.y = 1.35;
-      group.add(band);
+      bodyGroup.add(band);
 
       const beaconMat = new THREE.MeshStandardMaterial({
-        color: b.side === 'right' ? 0xff6b6b : 0xfef08a,
-        emissive: b.side === 'right' ? 0xef4444 : 0xeab308,
-        emissiveIntensity: 0.7,
+        color: isRight ? 0xff6b6b : 0xfef08a,
+        emissive: isRight ? 0xef4444 : 0xeab308,
+        emissiveIntensity: 0.85,
         roughness: 0.2,
       });
       const beaconMesh = new THREE.Mesh(beaconGeo, beaconMat);
       beaconMesh.position.y = 2.7;
-      group.add(beaconMesh);
+      bodyGroup.add(beaconMesh);
+
+      const pole = new THREE.Mesh(poleGeo, poleMat);
+      pole.position.y = 4.6;
+      bodyGroup.add(pole);
+
+      const pennantMat = new THREE.MeshStandardMaterial({
+        color: isRight ? 0xef4444 : 0xfacc15,
+        emissive: isRight ? 0x991b1b : 0x854d0e,
+        emissiveIntensity: 0.35,
+        roughness: 0.5,
+        side: THREE.DoubleSide,
+      });
+      const pennant = new THREE.Mesh(pennantGeo, pennantMat);
+      pennant.position.set(0.05, 6.25, 0);
+      bodyGroup.add(pennant);
+
+      group.add(bodyGroup);
+
+      // Additive vertical light column shown on the immediate next buoy
+      const beamMat = new THREE.MeshBasicMaterial({
+        color: isRight ? 0xff4d4d : 0xfde047,
+        transparent: true,
+        opacity: 0.24,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const beam = new THREE.Mesh(beamGeo, beamMat);
+      beam.position.y = 0.8;
+      beam.visible = false;
+      group.add(beam);
 
       const arrowGroup = new THREE.Group();
-      arrowGroup.position.set(0, 5.2, 0);
+      arrowGroup.position.set(0, 10.6, 0);
       const arrowMat = new THREE.MeshStandardMaterial({
-        color: b.side === 'right' ? 0xef4444 : 0xfacc15,
-        emissive: b.side === 'right' ? 0xdc2626 : 0xca8a04,
-        emissiveIntensity: 0.9,
+        color: isRight ? 0xef4444 : 0xfacc15,
+        emissive: isRight ? 0xdc2626 : 0xca8a04,
+        emissiveIntensity: 1.0,
         roughness: 0.25,
+        transparent: true,
+        opacity: 1.0,
       });
       const arrowMesh = new THREE.Mesh(arrowGeo, arrowMat);
       // Orient chevron horizontally pointing toward pass side (+right for red, -right for yellow)
       const yaw = Math.atan2(b.dirX, b.dirZ);
-      arrowGroup.rotation.y = yaw + (b.side === 'right' ? Math.PI : 0);
+      arrowGroup.rotation.y = yaw + (isRight ? Math.PI : 0);
       arrowGroup.add(arrowMesh);
       arrowGroup.visible = false;
       group.add(arrowGroup);
@@ -596,6 +635,9 @@ export class JetSkiRaceEngine {
         group,
         beaconMesh,
         arrowGroup,
+        arrowMat,
+        beam,
+        pennant,
         side: b.side,
         x: b.x,
         z: b.z,
@@ -826,7 +868,7 @@ export class JetSkiRaceEngine {
   }
 
   private buildParticles(): void {
-    const poolSize = 260;
+    const poolSize = this.isSoftwareGl ? 260 : 600;
     const geo = new THREE.SphereGeometry(0.26, 6, 6);
     const mat = new THREE.MeshStandardMaterial({
       color: 0xeefaff,
@@ -1072,12 +1114,14 @@ export class JetSkiRaceEngine {
     e.preventDefault();
   };
 
-  private readLocalInput(): CraftInput {
+  private readLocalInput(dt: number): CraftInput {
     const fwd = this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : this.touchInput.throttle;
     const brk = this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : this.touchInput.brake;
     const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0;
     const right = this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0;
-    const steer = left || right ? right - left : this.touchInput.steer;
+    const rawSteer = left || right ? right - left : this.touchInput.steer;
+    const steerRate = rawSteer === 0 ? 10 : 7.2;
+    this.smoothSteer = THREE.MathUtils.damp(this.smoothSteer, rawSteer, steerRate, dt);
 
     // Shift = tuck forward to cut chop; Q = lean back to launch wave crests
     let pitchTrim = 0;
@@ -1088,28 +1132,45 @@ export class JetSkiRaceEngine {
     return {
       throttle: fwd,
       brake: brk,
-      steer,
+      steer: this.smoothSteer,
       pitchTrim,
       boost: space || this.touchInput.boost,
       trick: space || this.touchInput.trick,
     };
   }
 
-  private evaluateBuoyAndLap(state: CraftPhysicsState, isLocal: boolean): void {
+  private evaluateBuoyAndLap(state: CraftPhysicsState, isLocal: boolean, dt: number): void {
     if (state.finished) return;
 
     const proj = projectOntoTrack(state.x, state.z, this.trackGeom);
 
-    // Keep racers gently inside natural coastal corridor (bounce back softly if straying far)
-    const maxLat = this.track.courseWidth * 1.18;
-    if (Math.abs(proj.lateral) > maxLat) {
+    // Soft cushion outside the floating lane booms, with a hard safety limit further out
+    const absLat = Math.abs(proj.lateral);
+    const softLat = this.track.courseWidth * SOFT_WALL_FACTOR;
+    if (absLat > softLat) {
       const rightX = -proj.dirZ;
       const rightZ = proj.dirX;
       const sign = Math.sign(proj.lateral);
-      state.x = proj.nearestX + rightX * sign * maxLat;
-      state.z = proj.nearestZ + rightZ * sign * maxLat;
-      state.vx *= 0.78;
-      state.vz *= 0.78;
+      const excess = absLat - softLat;
+      const push = Math.min(28, excess * 3.8) * dt;
+      state.vx -= rightX * sign * push;
+      state.vz -= rightZ * sign * push;
+      const outVel = (state.vx * rightX + state.vz * rightZ) * sign;
+      if (outVel > 0) {
+        const damp = Math.min(1, dt * 6.5);
+        state.vx -= rightX * sign * outVel * damp;
+        state.vz -= rightZ * sign * outVel * damp;
+      }
+    }
+    const hardLat = this.track.courseWidth * HARD_WALL_FACTOR;
+    if (absLat > hardLat) {
+      const rightX = -proj.dirZ;
+      const rightZ = proj.dirX;
+      const sign = Math.sign(proj.lateral);
+      state.x = proj.nearestX + rightX * sign * hardLat;
+      state.z = proj.nearestZ + rightZ * sign * hardLat;
+      state.vx *= 0.8;
+      state.vz *= 0.8;
     }
 
     // Check Buoy Slalom Gate crossing
@@ -1343,28 +1404,52 @@ export class JetSkiRaceEngine {
   }
 
   private updateDynamicObjects(dt: number): void {
-    // 1. Snap ocean plane grid around local craft so waves extend infinitely without seam jitter
-    const cellSnap = 960 / 128;
+    // 1. Snap ocean plane grid around local craft at fine-cell increments
+    const cellSnap = this.isSoftwareGl ? 2.5 : OCEAN_FINE_CELL;
     const snapX = Math.round(this.localState.x / cellSnap) * cellSnap;
     const snapZ = Math.round(this.localState.z / cellSnap) * cellSnap;
     this.oceanMesh.position.set(snapX, 0, snapZ);
-    if (this.oceanUniforms) {
-      this.oceanUniforms.uTime.value = this.waveClock;
-    }
+    this.waveUniforms.uTime.value = this.waveClock;
 
-    // 2. Float all slalom buoys on live Gerstner waves & highlight active next buoy arrow
+    // 1b. Keep directional sun shadow frustum centered on the player
+    this.sun.position.set(
+      this.localState.x + this.sunOffset.x,
+      this.sunOffset.y,
+      this.localState.z + this.sunOffset.z
+    );
+    this.sun.target.position.set(this.localState.x, 0, this.localState.z);
+    this.sun.target.updateMatrixWorld();
+
+    // 1c. Animate crowds, boats, flags, blimp, gulls & lane booms
+    const hype = this.phase === 'countdown' ? 1.0 : this.phase === 'finished' ? 1.3 : 0.35;
+    this.decor?.update(this.waveClock, dt, this.localState.x, this.localState.z, hype);
+
+    // 2. Float all slalom buoys on live Gerstner waves, animate pennants, light beam & 3-buoy look-ahead arrows
     const nextIdx = this.localState.nextBuoyIndex;
+    const lookScales = [1.12, 0.68, 0.44];
+    const lookOpacities = [1.0, 0.58, 0.32];
     for (let i = 0; i < this.buoys.length; i++) {
       const b = this.buoys[i];
       const w = sampleGerstnerWater(b.x, b.z, this.waveClock, this.track.waves);
       b.group.position.y = w.height - 0.08;
       b.group.rotation.z = -w.slopeX * 0.55;
       b.group.rotation.x = w.slopeZ * 0.55;
+      b.pennant.rotation.y = Math.sin(this.waveClock * 6.5 + i * 1.1) * 0.28;
 
-      const isTarget = i === nextIdx && !this.localState.finished;
-      b.arrowGroup.visible = isTarget;
-      if (isTarget) {
-        b.arrowGroup.position.y = 5.1 + Math.sin(this.waveClock * 5.2) * 0.55;
+      const ahead = !this.localState.finished ? i - nextIdx : -1;
+      const showBeam = ahead === 0;
+      b.beam.visible = showBeam;
+      if (showBeam) {
+        (b.beam.material as THREE.MeshBasicMaterial).opacity =
+          0.18 + 0.08 * Math.sin(this.waveClock * 4.2);
+      }
+
+      const showArrow = ahead >= 0 && ahead <= 2;
+      b.arrowGroup.visible = showArrow;
+      if (showArrow) {
+        b.arrowGroup.position.y = 10.6 + Math.sin(this.waveClock * 5.2 - ahead * 0.85) * 0.55;
+        b.arrowGroup.scale.setScalar(lookScales[ahead]);
+        b.arrowMat.opacity = lookOpacities[ahead];
       }
     }
 
@@ -1434,10 +1519,14 @@ export class JetSkiRaceEngine {
 
   private snapCameraInitial(): void {
     const st = this.localState;
+    this.camYaw = st.yaw;
+    this.camBaseY = Math.max(0, st.y);
+    this.camRoll = 0;
+    this.camShake = 0;
     const fwdX = Math.sin(st.yaw);
     const fwdZ = Math.cos(st.yaw);
-    this.camera.position.set(st.x - fwdX * 8.2, st.y + 3.6, st.z - fwdZ * 8.2);
-    _camCurrentLook.set(st.x + fwdX * 8, st.y + 0.9, st.z + fwdZ * 8);
+    this.camera.position.set(st.x - fwdX * 8.4, this.camBaseY + 3.65, st.z - fwdZ * 8.4);
+    _camCurrentLook.set(st.x + fwdX * 10, this.camBaseY + 0.95, st.z + fwdZ * 10);
     this.camera.lookAt(_camCurrentLook);
   }
 
@@ -1446,33 +1535,59 @@ export class JetSkiRaceEngine {
     const fwdX = Math.sin(st.yaw);
     const fwdZ = Math.cos(st.yaw);
 
+    // Damped heading & vertical baseline so the camera glides over chop instead of bobbing
+    let yawDiff = st.yaw - this.camYaw;
+    while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+    while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+    this.camYaw += yawDiff * (1 - Math.exp(-4.5 * dt));
+    this.camBaseY = THREE.MathUtils.damp(this.camBaseY, Math.max(0, st.y), 3.0, dt);
+
+    // Subtle impact shake on heavy wave/ramp landings
+    if (st.splashIntensity > 0.35) {
+      this.camShake = Math.max(this.camShake, Math.min(0.4, st.splashIntensity * 0.32));
+    }
+    this.camShake = Math.max(0, this.camShake - dt * 1.6);
+    const shakeX = this.camShake > 0.005 ? Math.sin(this.waveClock * 42) * this.camShake * 0.45 : 0;
+    const shakeY = this.camShake > 0.005 ? Math.cos(this.waveClock * 51) * this.camShake * 0.35 : 0;
+
     if (this.cameraMode === 'cockpit') {
-      _camTargetPos.set(st.x + fwdX * 0.25, st.y + 1.55, st.z + fwdZ * 0.25);
+      _camTargetPos.set(st.x + fwdX * 0.25 + shakeX * 0.4, st.y + 1.55 + shakeY * 0.4, st.z + fwdZ * 0.25);
       _camLookAt.set(st.x + fwdX * 18, st.y + 1.15 - st.pitch * 6, st.z + fwdZ * 18);
       this.camera.position.lerp(_camTargetPos, 1 - Math.exp(-22 * dt));
       _camCurrentLook.lerp(_camLookAt, 1 - Math.exp(-18 * dt));
     } else {
-      const dist = this.cameraMode === 'action' ? 6.2 : 8.4;
-      const height = this.cameraMode === 'action' ? 2.65 : 3.55;
-      _camTargetPos.set(st.x - fwdX * dist, Math.max(st.y + height, 2.2), st.z - fwdZ * dist);
-      _camLookAt.set(st.x + fwdX * 11, st.y + 0.85, st.z + fwdZ * 11);
+      const camFwdX = Math.sin(this.camYaw);
+      const camFwdZ = Math.cos(this.camYaw);
+      const dist = this.cameraMode === 'action' ? 6.4 : 8.6;
+      const height = this.cameraMode === 'action' ? 2.75 : 3.65;
+      _camTargetPos.set(
+        st.x - camFwdX * dist + shakeX,
+        Math.max(this.camBaseY + height + shakeY, 2.2),
+        st.z - camFwdZ * dist
+      );
+      _camLookAt.set(
+        st.x + fwdX * 11.5,
+        this.camBaseY + 0.95 + (st.y - this.camBaseY) * 0.35,
+        st.z + fwdZ * 11.5
+      );
 
-      const posAlpha = 1 - Math.exp(-7.5 * dt);
-      const lookAlpha = 1 - Math.exp(-10.5 * dt);
+      const posAlpha = 1 - Math.exp(-9.5 * dt);
+      const lookAlpha = 1 - Math.exp(-11.0 * dt);
       this.camera.position.lerp(_camTargetPos, posAlpha);
       _camCurrentLook.lerp(_camLookAt, lookAlpha);
     }
 
     this.camera.lookAt(_camCurrentLook);
 
-    // Dynamic speed-reactive FOV widening & subtle banking roll
+    // Dynamic speed-reactive FOV widening & smooth banking roll
     const targetFov = 62 + Math.min(15, (st.speed / 44) * 12) + (st.boostTimer > 0 ? 5.5 : 0);
     const nextFov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5, dt);
     if (Math.abs(nextFov - this.camera.fov) > 0.02) {
       this.camera.fov = nextFov;
       this.camera.updateProjectionMatrix();
     }
-    this.camera.rotation.z += -st.steerVisual * 0.045;
+    this.camRoll = THREE.MathUtils.damp(this.camRoll, -st.steerVisual * 0.06, 6.5, dt);
+    this.camera.rotation.z += this.camRoll;
   }
 
   private computeStandings(): RaceFinishEntry[] {
@@ -1627,6 +1742,7 @@ export class JetSkiRaceEngine {
       buoyBanner: this.buoyBanner,
       nextBuoySide: nextBuoy ? nextBuoy.side : null,
       nextBuoyDist: Math.round(nextBuoyDist),
+      nextBuoyIndex: st.nextBuoyIndex,
       wrongWay,
       cameraMode: this.cameraMode,
       muted: this.audio.isMuted(),
@@ -1661,8 +1777,6 @@ export class JetSkiRaceEngine {
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
 
     if (!this.paused) {
-      this.waveClock += dt;
-
       if (this.stuntBannerTimer > 0) {
         this.stuntBannerTimer -= dt;
         if (this.stuntBannerTimer <= 0) this.stuntBanner = null;
@@ -1689,31 +1803,91 @@ export class JetSkiRaceEngine {
 
       const raceActive = this.phase === 'racing' && !this.localState.finished;
       const localInput = raceActive
-        ? this.readLocalInput()
+        ? this.readLocalInput(dt)
         : this.localState.finished
           ? computeBotInput(this.localState, this.trackGeom, this.track)
           : { throttle: 0, brake: 0, steer: 0, pitchTrim: 0, boost: false, trick: false };
 
-      const localStep = stepCraftPhysics(
-        this.localState,
-        localInput,
-        this.track,
-        this.trackGeom.ramps,
-        this.waveClock,
-        dt,
-        this.phase !== 'countdown'
+      // Precompute bot inputs once per frame, then integrate physics at up to 120 Hz
+      const botInputs = this.botStates.map((bot) =>
+        this.phase === 'countdown'
+          ? { throttle: 0, brake: 0, steer: 0, pitchTrim: 0, boost: false, trick: false }
+          : computeBotInput(bot, this.trackGeom, this.track)
       );
 
-      if (localStep.boostTriggered) this.audio.playBoost();
-      if (localStep.splash > 0.45) this.audio.playSplash(localStep.splash);
-      if (localStep.stuntCompleted) {
-        this.stuntBanner = localStep.stuntCompleted;
+      const subSteps = Math.max(1, Math.ceil(dt / (1 / 120)));
+      const subDt = dt / subSteps;
+      const canMove = this.phase !== 'countdown';
+      let boostTriggered = false;
+      let maxSplash = 0;
+      let stuntCompleted: string | null = null;
+      const allCraft = [this.localState, ...this.botStates];
+
+      for (let s = 0; s < subSteps; s++) {
+        this.waveClock += subDt;
+
+        const localStep = stepCraftPhysics(
+          this.localState,
+          localInput,
+          this.track,
+          this.trackGeom.ramps,
+          this.waveClock,
+          subDt,
+          canMove
+        );
+        if (localStep.boostTriggered) boostTriggered = true;
+        if (localStep.splash > maxSplash) maxSplash = localStep.splash;
+        if (localStep.stuntCompleted) stuntCompleted = localStep.stuntCompleted;
+
+        for (let bIdx = 0; bIdx < this.botStates.length; bIdx++) {
+          stepCraftPhysics(
+            this.botStates[bIdx],
+            botInputs[bIdx],
+            this.track,
+            this.trackGeom.ramps,
+            this.waveClock,
+            subDt,
+            canMove
+          );
+        }
+
+        // Soft craft-to-craft hull collision pushout
+        for (let i = 0; i < allCraft.length; i++) {
+          for (let j = i + 1; j < allCraft.length; j++) {
+            const a = allCraft[i];
+            const b = allCraft[j];
+            const dx = b.x - a.x;
+            const dz = b.z - a.z;
+            const dist = Math.hypot(dx, dz);
+            const minSep = 2.45;
+            if (dist > 0.001 && dist < minSep) {
+              const nx = dx / dist;
+              const nz = dz / dist;
+              const overlap = (minSep - dist) * 0.5;
+              a.x -= nx * overlap;
+              a.z -= nz * overlap;
+              b.x += nx * overlap;
+              b.z += nz * overlap;
+              const push = 2.5 / subSteps;
+              a.vx -= nx * push;
+              a.vz -= nz * push;
+              b.vx += nx * push;
+              b.vz += nz * push;
+            }
+          }
+        }
+      }
+
+      if (boostTriggered) this.audio.playBoost();
+      if (maxSplash > 0.45) this.audio.playSplash(maxSplash);
+      if (stuntCompleted) {
+        this.stuntBanner = stuntCompleted;
         this.stuntBannerTimer = 1.8;
         this.audio.playBuoyPass(5);
       }
 
       if (this.phase === 'racing') {
-        this.evaluateBuoyAndLap(this.localState, true);
+        this.evaluateBuoyAndLap(this.localState, true, dt);
 
         // Record ghost trail at 10Hz for Time Trial
         if (this.options.mode === 'time_trial') {
@@ -1742,45 +1916,13 @@ export class JetSkiRaceEngine {
         this.localState.boostTimer > 0
       );
 
-      // Step AI rivals
       for (const bot of this.botStates) {
-        const bInput =
-          this.phase === 'countdown'
-            ? { throttle: 0, brake: 0, steer: 0, pitchTrim: 0, boost: false, trick: false }
-            : computeBotInput(bot, this.trackGeom, this.track);
-        stepCraftPhysics(bot, bInput, this.track, this.trackGeom.ramps, this.waveClock, dt, this.phase !== 'countdown');
         if (this.phase === 'racing') {
-          this.evaluateBuoyAndLap(bot, false);
+          this.evaluateBuoyAndLap(bot, false, dt);
         }
         const rig = this.botRigs.get(bot.id);
         if (rig) this.syncRigToState(rig, bot);
         this.emitWakeAndSpray(bot, dt);
-      }
-
-      // Soft craft-to-craft hull collision pushout
-      const allCraft = [this.localState, ...this.botStates];
-      for (let i = 0; i < allCraft.length; i++) {
-        for (let j = i + 1; j < allCraft.length; j++) {
-          const a = allCraft[i];
-          const b = allCraft[j];
-          const dx = b.x - a.x;
-          const dz = b.z - a.z;
-          const dist = Math.hypot(dx, dz);
-          const minSep = 2.45;
-          if (dist > 0.001 && dist < minSep) {
-            const nx = dx / dist;
-            const nz = dz / dist;
-            const overlap = (minSep - dist) * 0.5;
-            a.x -= nx * overlap;
-            a.z -= nz * overlap;
-            b.x += nx * overlap;
-            b.z += nz * overlap;
-            a.vx -= nx * 2.5;
-            a.vz -= nz * 2.5;
-            b.vx += nx * 2.5;
-            b.vz += nz * 2.5;
-          }
-        }
       }
 
       // Send live multiplayer packet at ~16Hz
@@ -1831,6 +1973,8 @@ export class JetSkiRaceEngine {
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
 
     this.audio.dispose();
+    this.decor?.dispose();
+    this.decor = null;
     this.localRig?.dispose();
     this.ghostRig?.dispose();
     this.botRigs.forEach((r) => r.dispose());

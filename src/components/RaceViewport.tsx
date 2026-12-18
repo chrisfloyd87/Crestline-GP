@@ -102,6 +102,7 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
     buoyBanner: null,
     nextBuoySide: trackGeom.buoys[0]?.side ?? null,
     nextBuoyDist: 0,
+    nextBuoyIndex: 0,
     wrongWay: false,
     cameraMode: 'chase',
     muted: false,
@@ -299,6 +300,22 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
               strokeWidth="4"
               strokeLinejoin="round"
             />
+            {trackGeom.buoys.map((b, idx) => {
+              const { px, py } = minimapData.project(b.x, b.z);
+              const isNext = telemetry.phase !== 'finished' && idx === telemetry.nextBuoyIndex;
+              return (
+                <circle
+                  key={`buoy-${idx}`}
+                  cx={px}
+                  cy={py}
+                  r={isNext ? 3.4 : 1.7}
+                  fill={b.side === 'right' ? '#ef4444' : '#facc15'}
+                  stroke={isNext ? '#ffffff' : 'none'}
+                  strokeWidth={isNext ? 1.3 : 0}
+                  opacity={isNext ? 1 : 0.72}
+                />
+              );
+            })}
             {telemetry.minimapRacers.map((r) => {
               const { px, py } = minimapData.project(r.x, r.z);
               return (

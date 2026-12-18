@@ -127,6 +127,7 @@ export interface RaceTelemetry {
   buoyBanner: { text: string; kind: 'hit' | 'miss' | 'lap' } | null;
   nextBuoySide: 'left' | 'right' | null;
   nextBuoyDist: number;
+  nextBuoyIndex: number;
   wrongWay: boolean;
   cameraMode: 'chase' | 'action' | 'cockpit';
   muted: boolean;
