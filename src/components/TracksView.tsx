@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Play, Timer, Trophy, Waves } from 'lucide-react';
-import { TRACKS, type TrackConfig } from '../game/tracks';
+import { Gauge, Play, Sparkles, Timer, Trophy, Waves } from 'lucide-react';
+import { CIRCUITS, TRACKS, type TrackConfig } from '../game/tracks';
 import {
+  DIFFICULTY_PRESETS,
   formatRaceTime,
   HULL_SPECS,
+  type CircuitId,
+  type RaceDifficulty,
   type TrackId,
   type TrackRecord,
   type WatercraftConfig,
@@ -76,23 +79,38 @@ const TrackPreviewImage: React.FC<TrackPreviewImageProps> = ({
 interface TracksViewProps {
   craft: WatercraftConfig;
   racerName: string;
+  difficulty: RaceDifficulty;
+  onChangeDifficulty: (diff: RaceDifficulty) => void;
   records: TrackRecord[];
   localUserId: string;
   onStartRace: (trackId: TrackId, mode: 'race' | 'time_trial') => void;
   onOpenGarage: () => void;
 }
 
+const DIFFICULTY_ORDER: RaceDifficulty[] = ['rookie', 'pro', 'champion'];
+
 export const TracksView: React.FC<TracksViewProps> = ({
   craft,
   racerName,
+  difficulty,
+  onChangeDifficulty,
   records,
   localUserId,
   onStartRace,
   onOpenGarage,
 }) => {
+  const [selectedCircuit, setSelectedCircuit] = useState<CircuitId>('pacific-cup');
   const [selectedId, setSelectedId] = useState<TrackId>('dolphin-cove');
 
-  const featured: TrackConfig = TRACKS.find((t) => t.id === selectedId) ?? TRACKS[0];
+  const circuitTracks = TRACKS.filter((t) => t.circuit === selectedCircuit);
+  const featured: TrackConfig = TRACKS.find((t) => t.id === selectedId) ?? circuitTracks[0] ?? TRACKS[0];
+  const activeCircuitInfo = CIRCUITS.find((c) => c.id === selectedCircuit) ?? CIRCUITS[0];
+
+  const handleSelectCircuit = (cid: CircuitId) => {
+    setSelectedCircuit(cid);
+    const first = TRACKS.find((t) => t.circuit === cid);
+    if (first) setSelectedId(first.id);
+  };
 
   const getTrackStats = (trackId: TrackId) => {
     const trackRecs = records.filter((r) => r.trackId === trackId);
@@ -102,12 +120,52 @@ export const TracksView: React.FC<TracksViewProps> = ({
   };
 
   const featuredStats = getTrackStats(featured.id);
+  const diffPreset = DIFFICULTY_PRESETS[difficulty];
 
   return (
     <div className="space-y-10">
+      {/* Circuit Switcher Bar (Circuit 1 · Pacific Cup & Circuit 2 · World Tour Series) */}
+      <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {CIRCUITS.map((circ) => {
+          const active = circ.id === selectedCircuit;
+          const isNew = circ.id === 'world-tour';
+          return (
+            <button
+              key={circ.id}
+              type="button"
+              onClick={() => handleSelectCircuit(circ.id)}
+              className={`text-left rounded-xl p-4 sm:p-5 border transition-all cursor-pointer flex items-start justify-between gap-4 ${
+                active
+                  ? isNew
+                    ? 'bg-gradient-to-r from-[#13253a] via-[#1b1f3b] to-[#13253a] border-fuchsia-400/80 ring-1 ring-fuchsia-400/35'
+                    : 'bg-[#0f1e2c] border-cyan-400 ring-1 ring-cyan-400/35'
+                  : 'bg-[#0c1824] border-white/10 hover:border-white/25'
+              }`}
+            >
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <span className="font-display text-lg font-bold text-white">{circ.name}</span>
+                  {isNew && <Sparkles className="w-4 h-4 text-fuchsia-400 shrink-0" />}
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed">{circ.subtitle}</p>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                  isNew
+                    ? 'bg-fuchsia-500/20 text-fuchsia-300 border border-fuchsia-400/35'
+                    : 'bg-cyan-500/15 text-cyan-300 border border-cyan-400/30'
+                }`}
+              >
+                {circ.badge}
+              </span>
+            </button>
+          );
+        })}
+      </section>
+
       {/* Hero Featured Course Split */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-        <div className="lg:col-span-7 relative rounded-xl overflow-hidden border border-white/10 bg-[#0f1e2c] min-h-[340px]">
+        <div className="lg:col-span-7 relative rounded-xl overflow-hidden border border-white/10 bg-[#0f1e2c] min-h-[360px]">
           <TrackPreviewImage
             src={featured.imageUrl}
             alt={`${featured.name} jet ski circuit`}
@@ -118,7 +176,7 @@ export const TracksView: React.FC<TracksViewProps> = ({
             <div className="text-xs font-medium text-cyan-300 flex flex-wrap items-center gap-2">
               <span>{featured.region}</span>
               <span aria-hidden="true">·</span>
-              <span>{featured.difficulty}</span>
+              <span>{featured.difficulty} Course</span>
               <span aria-hidden="true">·</span>
               <span>{featured.swellLabel}</span>
             </div>
@@ -131,9 +189,9 @@ export const TracksView: React.FC<TracksViewProps> = ({
           </div>
         </div>
 
-        {/* Right Launch & Course Timing Panel */}
-        <div className="lg:col-span-5 bg-[#0f1e2c] border border-white/10 rounded-xl p-6 sm:p-7 flex flex-col justify-between gap-6">
-          <div className="space-y-5">
+        {/* Right Launch, Difficulty & Course Timing Panel */}
+        <div className="lg:col-span-5 bg-[#0f1e2c] border border-white/10 rounded-xl p-6 sm:p-7 flex flex-col justify-between gap-5">
+          <div className="space-y-4">
             <div>
               <div className="text-xs font-medium text-slate-400">Selected Watercraft</div>
               <div className="mt-1 flex items-center justify-between gap-4">
@@ -159,7 +217,42 @@ export const TracksView: React.FC<TracksViewProps> = ({
               </div>
             </div>
 
-            <div className="border-t border-white/10 pt-5 grid grid-cols-2 gap-4">
+            {/* Adjustable Race Difficulty Selector (applies to every course) */}
+            <div className="border-t border-white/10 pt-4 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-300 flex items-center gap-1.5">
+                  <Gauge className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Race Difficulty</span>
+                </span>
+                <span className="text-[11px] text-slate-400">{diffPreset.tagline}</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5 bg-[#09131c] p-1 rounded-lg border border-white/10">
+                {DIFFICULTY_ORDER.map((id) => {
+                  const p = DIFFICULTY_PRESETS[id];
+                  const active = difficulty === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => onChangeDifficulty(id)}
+                      className={`py-1.5 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                        active
+                          ? id === 'champion'
+                            ? 'bg-amber-500 text-slate-950'
+                            : id === 'pro'
+                              ? 'bg-cyan-500 text-slate-950'
+                              : 'bg-emerald-500 text-slate-950'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="border-t border-white/10 pt-4 grid grid-cols-2 gap-4">
               <div>
                 <div className="text-xs text-slate-400">Track Record</div>
                 <div className={`font-mono text-lg font-bold tabular-nums mt-1 ${featuredStats.topGlobal ? 'text-amber-400' : 'text-slate-300'}`}>
@@ -180,7 +273,7 @@ export const TracksView: React.FC<TracksViewProps> = ({
               </div>
             </div>
 
-            <div className="border-t border-white/10 pt-4 text-xs text-slate-400 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <div className="border-t border-white/10 pt-3.5 text-xs text-slate-400 flex flex-wrap items-center gap-x-3 gap-y-1">
               <span>{featured.laps} Laps</span>
               <span aria-hidden="true">·</span>
               <span>{featured.buoyCount} Slalom Buoys</span>
@@ -198,7 +291,7 @@ export const TracksView: React.FC<TracksViewProps> = ({
               className="w-full py-3 px-5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
             >
               <Play className="w-4 h-4 fill-current" />
-              <span>Start Championship Race</span>
+              <span>Start {diffPreset.label} Race</span>
             </button>
             <button
               type="button"
@@ -212,17 +305,17 @@ export const TracksView: React.FC<TracksViewProps> = ({
         </div>
       </section>
 
-      {/* All 4 Circuits Selector Grid */}
+      {/* Active Circuit 4-Course Selector Grid */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="font-display text-2xl font-bold text-white">Championship Circuits</h2>
+          <h2 className="font-display text-2xl font-bold text-white">{activeCircuitInfo.name}</h2>
           <p className="text-sm text-slate-400">
             Pass red buoys on the right and yellow buoys on the left to build full 5-bar turbo power.
           </p>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
-          {TRACKS.map((track) => {
+          {circuitTracks.map((track) => {
             const isSelected = track.id === selectedId;
             const stats = getTrackStats(track.id);
             return (

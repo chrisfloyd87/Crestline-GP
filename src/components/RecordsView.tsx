@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { Play, Timer, Trophy } from 'lucide-react';
-import { TRACKS } from '../game/tracks';
+import { CIRCUITS, TRACKS } from '../game/tracks';
 import {
   formatRaceTime,
   HULL_SPECS,
+  type CircuitId,
   type TrackId,
   type TrackRecord,
 } from '../types';
@@ -21,8 +22,14 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
   loading,
   onStartRace,
 }) => {
+  const [circuitFilter, setCircuitFilter] = useState<'all' | CircuitId>('all');
   const [selectedTrack, setSelectedTrack] = useState<TrackId>('dolphin-cove');
   const [modeFilter, setModeFilter] = useState<'all' | 'race' | 'time_trial'>('all');
+
+  const visibleTracks = useMemo(
+    () => (circuitFilter === 'all' ? TRACKS : TRACKS.filter((t) => t.circuit === circuitFilter)),
+    [circuitFilter]
+  );
 
   const trackLeaderboard = useMemo(() => {
     return records
@@ -31,7 +38,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
   }, [records, selectedTrack, modeFilter]);
 
   const personalByTrack = useMemo(() => {
-    return TRACKS.map((tr) => {
+    return visibleTracks.map((tr) => {
       const mine = records.filter((r) => r.trackId === tr.id && r.uid === localUserId);
       const bestRace = mine.find((r) => r.mode === 'race') ?? null;
       const bestTT = mine.find((r) => r.mode === 'time_trial') ?? null;
@@ -40,20 +47,49 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
         .sort((a, b) => a.totalTimeMs - b.totalTimeMs)[0] ?? null;
       return { track: tr, bestRace, bestTT, trackBest };
     });
-  }, [records, localUserId]);
+  }, [visibleTracks, records, localUserId]);
 
   const currentTrackObj = TRACKS.find((t) => t.id === selectedTrack) ?? TRACKS[0];
 
   return (
     <div className="space-y-10">
-      <div>
-        <h1 className="font-display text-3xl font-bold text-white">Top Times & Personal Records</h1>
-        <p className="text-sm text-slate-400 mt-1">
-          Official circuit timing boards for every race alongside your personal bests and fastest laps.
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="font-display text-3xl font-bold text-white">Top Times & Personal Records</h1>
+          <p className="text-sm text-slate-400 mt-1">
+            Official circuit timing boards across all 8 courses alongside your personal bests and fastest laps.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0f1e2c] rounded-lg border border-white/10">
+          <button
+            type="button"
+            onClick={() => setCircuitFilter('all')}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+              circuitFilter === 'all' ? 'bg-cyan-500 text-slate-950' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            All 8 Courses
+          </button>
+          {CIRCUITS.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => {
+                setCircuitFilter(c.id);
+                const first = TRACKS.find((t) => t.circuit === c.id);
+                if (first) setSelectedTrack(first.id);
+              }}
+              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                circuitFilter === c.id ? 'bg-cyan-500 text-slate-950' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              {c.id === 'pacific-cup' ? 'Circuit 1' : 'Circuit 2'}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {/* Personal Records Summary Across All 4 Races */}
+      {/* Personal Records Summary Across Selected Circuits */}
       <section className="space-y-4">
         <h2 className="font-display text-xl font-bold text-white">Your Personal Records</h2>
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">

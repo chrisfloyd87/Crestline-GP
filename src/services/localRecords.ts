@@ -1,6 +1,7 @@
 import {
   DEFAULT_CRAFT,
   type GhostSample,
+  type RaceDifficulty,
   type TrackId,
   type TrackRecord,
   type WatercraftConfig,
@@ -8,8 +9,27 @@ import {
 
 const CRAFT_KEY = 'crestline_craft_v1';
 const NAME_KEY = 'crestline_name_v1';
+const DIFFICULTY_KEY = 'crestline_difficulty_v1';
 const RECORDS_KEY = 'crestline_local_records_v1';
 const GHOST_PREFIX = 'crestline_ghost_v1_';
+
+export function loadLocalDifficulty(): RaceDifficulty {
+  try {
+    const raw = localStorage.getItem(DIFFICULTY_KEY);
+    if (raw === 'rookie' || raw === 'pro' || raw === 'champion') return raw;
+    return 'pro';
+  } catch {
+    return 'pro';
+  }
+}
+
+export function saveLocalDifficulty(diff: RaceDifficulty): void {
+  try {
+    localStorage.setItem(DIFFICULTY_KEY, diff);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export function loadLocalCraft(): WatercraftConfig {
   try {

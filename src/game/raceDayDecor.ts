@@ -892,7 +892,21 @@ export function buildRaceDayDecor(opts: RaceDayDecorOptions): RaceDayDecor {
     const profile = [-0.06, 0.1, 0.42, 0.82, 1.0, 0.64];
     const theme = track.id;
     const baseH =
-      theme === 'glacier-bay' ? 150 : theme === 'typhoon-atoll' ? 92 : theme === 'drake-marina' ? 42 : 58;
+      theme === 'glacier-bay'
+        ? 150
+        : theme === 'aegean-caldera'
+          ? 125
+          : theme === 'typhoon-atoll'
+            ? 92
+            : theme === 'amazon-basin'
+              ? 64
+              : theme === 'prism-reef'
+                ? 76
+                : theme === 'venice-canals'
+                  ? 34
+                  : theme === 'drake-marina'
+                    ? 42
+                    : 58;
     const seedA = rand() * 6.28;
     const seedB = rand() * 6.28;
     const seedC = rand() * 6.28;
@@ -904,7 +918,7 @@ export function buildRaceDayDecor(opts: RaceDayDecorOptions): RaceDayDecor {
         let nrm =
           0.56 + 0.24 * Math.sin(th * 3 + seedA) + 0.14 * Math.sin(th * 7 + seedB) + 0.08 * Math.sin(th * 17 + seedC);
         nrm += (rand() - 0.5) * 0.12;
-        if (theme === 'glacier-bay') nrm = Math.pow(Math.max(0.05, nrm), 1.6) * 1.35;
+        if (theme === 'glacier-bay' || theme === 'prism-reef') nrm = Math.pow(Math.max(0.05, nrm), 1.55) * 1.35;
         row.push(k === 0 ? -3 : Math.max(1.2, baseH * nrm * profile[k] + (rand() - 0.5) * 4));
       }
       return row;
@@ -922,9 +936,22 @@ export function buildRaceDayDecor(opts: RaceDayDecorOptions): RaceDayDecor {
         if (h < 3) return col.set(0x26292d);
         return col.set(0x2f4636).lerp(new THREE.Color(0x3d4248), f);
       }
-      if (theme === 'drake-marina') {
+      if (theme === 'drake-marina' || theme === 'venice-canals') {
         if (h < 3) return col.set(0xc9b48a);
-        return col.set(0x9a9a55).lerp(new THREE.Color(0x5f6e3e), f);
+        return col.set(0x9a8c68).lerp(new THREE.Color(0x5f6246), f);
+      }
+      if (theme === 'amazon-basin') {
+        if (h < 3) return col.set(0x6e5839);
+        return col.set(0x1f6e3c).lerp(new THREE.Color(0x0f4725), f);
+      }
+      if (theme === 'prism-reef') {
+        if (h < 3) return col.set(0x131130);
+        return col.set(0x1e1848).lerp(new THREE.Color(0x4c1d95), f);
+      }
+      if (theme === 'aegean-caldera') {
+        if (h < 4) return col.set(0x3b2c26);
+        if (f > 0.65) return col.set(0xf4f7fb);
+        return col.set(0x523c33).lerp(new THREE.Color(0x7c5a4a), f * 1.3);
       }
       if (h < 3) return col.set(0xeedcaa);
       return col.set(0x3aa35b).lerp(new THREE.Color(0x1d6b3a), f);
@@ -1057,6 +1084,275 @@ export function buildRaceDayDecor(opts: RaceDayDecorOptions): RaceDayDecor {
       const pt = ringPoint(th, R + 120);
       batch.add('ring', new THREE.ConeGeometry(110, 170, 9, 1, true), 0x2a2d31, trs(pt.x, 80, pt.z));
       batch.add('ring', new THREE.ConeGeometry(36, 30, 9), 0x7f1d1d, trs(pt.x, 160, pt.z));
+    } else if (theme === 'amazon-basin') {
+      // Lush rainforest riverbanks & towering kapok canopy lining BOTH sides of the Amazon river
+      const canopyGeo = new THREE.DodecahedronGeometry(1, 0);
+      const bankGeo = new THREE.DodecahedronGeometry(1, 0);
+      const bankStep = lowDetail ? 7 : 4;
+      const canopyColors = [0x1b6e37, 0x228b3b, 0x15572c, 0x2d9444, 0x3b8c36];
+      for (let i = 0; i < samples.length; i += bankStep) {
+        const s = samples[i];
+        const rx = -s.dz;
+        const rz = s.dx;
+        for (const side of [-1, 1]) {
+          const offset = courseWidth * (1.25 + rand() * 0.28);
+          const bx = s.x + rx * side * offset;
+          const bz = s.z + rz * side * offset;
+          if (nearestCenterDist(bx, bz) < courseWidth * 1.08) continue;
+          if (!isFree(bx, bz, 12)) continue;
+
+          // Muddy-green riverbank mound
+          const bw = 11 + rand() * 9;
+          const bh = 3.2 + rand() * 3.8;
+          batch.add('static', bankGeo, 0x5c4b32, trs(bx, bh * 0.25 - 1.0, bz, rand() * 6, bw, bh, bw * 0.9));
+          batch.add('static', bankGeo, 0x246b34, trs(bx, bh * 0.52, bz, rand() * 6, bw * 0.88, bh * 0.45, bw * 0.8));
+
+          // Towering rainforest kapok / canopy trees rising along the bank
+          const treeCount = lowDetail ? 1 : 2;
+          for (let t = 0; t < treeCount; t++) {
+            const tx = bx + (rand() - 0.5) * 9 + rx * side * (t * 8);
+            const tz = bz + (rand() - 0.5) * 9 + rz * side * (t * 8);
+            if (nearestCenterDist(tx, tz) < courseWidth * 1.08) continue;
+            const trunkH = 14 + rand() * 14;
+            const lean = (rand() - 0.5) * 0.24;
+            const tm = trs(tx, 0.5, tz, rand() * 6.28, 1, 1, 1, 0, lean);
+            batch.add('static', unitCyl, 0x5e422b, tm.clone().multiply(trs(0, trunkH * 0.5, 0, 0, 1.3, trunkH, 1.3)));
+            const crownR = 6.5 + rand() * 5.5;
+            const crownCol = canopyColors[Math.floor(rand() * canopyColors.length)];
+            batch.add(
+              'static',
+              canopyGeo,
+              crownCol,
+              tm.clone().multiply(trs(0, trunkH + 1.2, 0, rand() * 6, crownR, crownR * 0.62, crownR))
+            );
+            batch.add(
+              'static',
+              canopyGeo,
+              canopyColors[(Math.floor(rand() * canopyColors.length) + 1) % canopyColors.length],
+              tm.clone().multiply(trs(crownR * 0.42, trunkH - 1.0, 0, rand() * 6, crownR * 0.65, crownR * 0.45, crownR * 0.65))
+            );
+          }
+        }
+      }
+    } else if (theme === 'venice-canals') {
+      // Historic Venetian palazzos with warm arched glowing windows, stone quays, striped poles & arched bridges
+      const veniceTex = makeCanvasTexture(
+        256,
+        256,
+        (ctx) => {
+          ctx.fillStyle = '#d9cbb8';
+          ctx.fillRect(0, 0, 256, 256);
+          // Horizontal cornice bands
+          ctx.fillStyle = 'rgba(70, 50, 38, 0.25)';
+          ctx.fillRect(0, 78, 256, 8);
+          ctx.fillRect(0, 162, 256, 8);
+          // Glowing Venetian arched windows
+          for (let row = 0; row < 3; row++) {
+            const wy = 18 + row * 82;
+            for (let colI = 0; colI < 4; colI++) {
+              const wx = 18 + colI * 60;
+              const lit = (row + colI) % 3 !== 1;
+              ctx.fillStyle = lit ? '#ffcb77' : '#2f2936';
+              ctx.beginPath();
+              ctx.arc(wx + 15, wy + 16, 15, Math.PI, 0);
+              ctx.lineTo(wx + 30, wy + 52);
+              ctx.lineTo(wx, wy + 52);
+              ctx.closePath();
+              ctx.fill();
+              ctx.strokeStyle = '#f5efe6';
+              ctx.lineWidth = 3;
+              ctx.stroke();
+            }
+          }
+        },
+        maxAnisotropy
+      );
+      veniceTex.wrapS = THREE.RepeatWrapping;
+      veniceTex.wrapT = THREE.RepeatWrapping;
+      textures.push(veniceTex);
+
+      const palazzoMat = new THREE.MeshLambertMaterial({
+        vertexColors: true,
+        map: veniceTex,
+        emissiveMap: veniceTex,
+        emissive: 0xffb366,
+        emissiveIntensity: 0.48,
+      });
+      batch.register('venice', palazzoMat, true);
+
+      const lampMat = new THREE.MeshBasicMaterial({ color: 0xffd27d });
+      batch.register('veniceLamps', lampMat);
+
+      const palazzoTints = [0xe07a5f, 0xf2cc8f, 0xd88c6a, 0xe8d5c4, 0xc97b63, 0xe6b89c, 0xc7a27c];
+      const roofTints = [0x8b3a2b, 0x9c4632, 0x7a3426];
+      const stepB = lowDetail ? 7 : 4;
+
+      for (let i = 0; i < samples.length; i += stepB) {
+        const s = samples[i];
+        const rx = -s.dz;
+        const rz = s.dx;
+        const yaw = Math.atan2(s.dx, s.dz);
+        for (const side of [-1, 1]) {
+          const bx = s.x + rx * side * (courseWidth * 1.18);
+          const bz = s.z + rz * side * (courseWidth * 1.18);
+          if (nearestCenterDist(bx, bz) < courseWidth * 1.06) continue;
+          if (!isFree(bx, bz, 13)) continue;
+
+          const w = 13 + rand() * 8;
+          const d = 12 + rand() * 5;
+          const h = 15 + rand() * 14;
+          // Stone quay promenade base
+          batch.add('static', unitBox, 0xd4c9b8, trs(bx - rx * side * 3.5, 0.9, bz - rz * side * 3.5, yaw, d + 4, 2.2, w + 2));
+          // Palazzo body facing the canal
+          const pGeo = new THREE.BoxGeometry(d, h, w);
+          const uv = pGeo.getAttribute('uv') as THREE.BufferAttribute;
+          for (let v = 0; v < uv.count; v++) uv.setXY(v, uv.getX(v) * (w / 10), uv.getY(v) * (h / 10));
+          const tint = palazzoTints[(i + (side > 0 ? 3 : 0)) % palazzoTints.length];
+          batch.add('venice', pGeo, tint, trs(bx, h * 0.5 + 1.5, bz, yaw));
+          // Pitched terracotta roof cap
+          batch.add('static', unitBox, roofTints[i % roofTints.length], trs(bx, h + 2.3, bz, yaw, d + 0.8, 1.8, w + 0.8));
+
+          // Venetian striped mooring pole (palo da casada) + warm canal lantern
+          const px = s.x + rx * side * (courseWidth * 0.98);
+          const pz = s.z + rz * side * (courseWidth * 0.98);
+          const poleColor = i % 2 === 0 ? 0xdc2626 : 0x1d4ed8;
+          batch.add('static', unitCyl, poleColor, trs(px, 2.4, pz, 0, 0.42, 5.2, 0.42));
+          batch.add('static', unitCyl, 0xf8fafc, trs(px, 3.6, pz, 0, 0.45, 0.9, 0.45));
+          if (i % (stepB * 2) === 0) {
+            batch.add('veniceLamps', new THREE.SphereGeometry(0.42, 6, 6), 0xffd27d, trs(px, 5.2, pz));
+          }
+        }
+      }
+
+      // 6 grand arched Venetian stone bridges spanning high overhead across the canal
+      const bridgeFractions = [0.1, 0.28, 0.44, 0.6, 0.76, 0.9];
+      for (const bf of bridgeFractions) {
+        const si = Math.floor(bf * samples.length) % samples.length;
+        const s = samples[si];
+        const yaw = Math.atan2(s.dx, s.dz);
+        const span = courseWidth * 1.9;
+        const bm = trs(s.x, 0, s.z, yaw);
+        // Arching bridge deck made of 7 stepped stone segments for a classic Rialto curve
+        const segsB = 7;
+        for (let k = 0; k < segsB; k++) {
+          const u = (k + 0.5) / segsB - 0.5; // -0.5..0.5
+          const xOff = u * span;
+          const archY = 14.5 - u * u * 18.0;
+          const segW = span / segsB + 1.2;
+          const tilt = -u * 0.55;
+          batch.add('static', unitBox, 0xe7dfd1, bm.clone().multiply(trs(xOff, archY, 0, 0, segW, 1.8, 7.2, 0, tilt)));
+          // Ornate parapet rails
+          for (const zSide of [-3.3, 3.3]) {
+            batch.add('static', unitBox, 0xf3ede2, bm.clone().multiply(trs(xOff, archY + 1.5, zSide, 0, segW, 1.4, 0.55, 0, tilt)));
+          }
+        }
+        // Central Rialto pavilion arch atop the bridge crest + warm bridge lanterns
+        batch.add('static', unitBox, 0xf5efe6, bm.clone().multiply(trs(0, 17.5, 0, 0, 7.5, 4.4, 7.6)));
+        batch.add('static', unitBox, 0x9c4632, bm.clone().multiply(trs(0, 20.2, 0, 0, 8.2, 1.3, 8.2)));
+        for (const lx of [-10, 0, 10]) {
+          batch.add('veniceLamps', new THREE.SphereGeometry(0.55, 8, 8), 0xffe099, bm.clone().multiply(trs(lx, 15.8, -3.5)));
+          batch.add('veniceLamps', new THREE.SphereGeometry(0.55, 8, 8), 0xffe099, bm.clone().multiply(trs(lx, 15.8, 3.5)));
+        }
+      }
+
+      // Iconic Venetian domes & St. Mark's style campanile bell towers on the skyline
+      const domeGeo = new THREE.SphereGeometry(1, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55);
+      for (let k = 0; k < 6; k++) {
+        const th = (k / 6) * Math.PI * 2 + 0.35;
+        const pt = ringPoint(th, R - 20);
+        if (k % 2 === 0) {
+          batch.add('static', unitCyl, 0xeadfce, trs(pt.x, 18, pt.z, 0, 26, 36, 26));
+          batch.add('static', domeGeo, 0x8ea3b0, trs(pt.x, 35, pt.z, 0, 18, 22, 18));
+        } else {
+          batch.add('static', unitBox, 0xb85c42, trs(pt.x, 34, pt.z, 0, 10, 68, 10));
+          batch.add('static', new THREE.ConeGeometry(7.5, 22, 4), 0x7a3426, trs(pt.x, 78, pt.z, Math.PI / 4));
+        }
+      }
+    } else if (theme === 'prism-reef') {
+      // Rainbow Road on Water! Towering glowing neon rainbow arches + crystalline prism islands
+      const neonMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+      batch.register('prismNeon', neonMat);
+
+      const rainbowHex = [0xff3b6b, 0xff9f1c, 0xfef08a, 0x22d3ee, 0x818cf8, 0xe879f9];
+      const archCount = lowDetail ? 9 : 14;
+      const archSpan = courseWidth * 0.96;
+
+      for (let a = 0; a < archCount; a++) {
+        const si = Math.floor(((a + 0.5) / archCount) * samples.length) % samples.length;
+        const s = samples[si];
+        const yaw = Math.atan2(s.dx, s.dz);
+        const am = trs(s.x, 0, s.z, yaw);
+
+        // Twin metallic-dark pylon bases flanking the water lane
+        for (const side of [-1, 1]) {
+          batch.add('static', unitCyl, 0x1e1b4b, am.clone().multiply(trs(side * archSpan, 2.5, 0, 0, 4.5, 7, 4.5)));
+          batch.add('prismNeon', unitCyl, rainbowHex[a % rainbowHex.length], am.clone().multiply(trs(side * archSpan, 6.2, 0, 0, 3.0, 1.4, 3.0)));
+        }
+
+        // 3 concentric glowing rainbow torus arch bands overhead
+        for (let band = 0; band < 3; band++) {
+          const radius = archSpan - band * 1.45;
+          const torusGeo = new THREE.TorusGeometry(radius, 0.58, 8, 28, Math.PI);
+          const colHex = rainbowHex[(a + band * 2) % rainbowHex.length];
+          batch.add('prismNeon', torusGeo, colHex, am.clone().multiply(trs(0, 4.2, 0)));
+        }
+      }
+
+      // Faceted glowing crystal spire islands ringing the course perimeter
+      const crystalGeo = new THREE.ConeGeometry(1, 1, 5);
+      const crystalCount = lowDetail ? 16 : 32;
+      for (let c = 0; c < crystalCount; c++) {
+        const si = Math.floor((c / crystalCount) * samples.length);
+        const s = samples[si];
+        const rx = -s.dz;
+        const rz = s.dx;
+        const side = c % 2 === 0 ? 1 : -1;
+        const cxP = s.x + rx * side * (courseWidth * (1.45 + rand() * 0.65));
+        const czP = s.z + rz * side * (courseWidth * (1.45 + rand() * 0.65));
+        if (nearestCenterDist(cxP, czP) < courseWidth * 1.2) continue;
+        if (!isFree(cxP, czP, 12)) continue;
+
+        batch.add('static', new THREE.DodecahedronGeometry(8 + rand() * 5, 0), 0x1e1b4b, trs(cxP, -1, czP, rand() * 6, 1.2, 0.55, 1.2));
+        for (let sp = 0; sp < 4; sp++) {
+          const ang = (sp / 4) * Math.PI * 2 + rand() * 0.5;
+          const h = 11 + rand() * 18;
+          const r = 2.2 + rand() * 2.2;
+          const tilt = 0.14 + rand() * 0.25;
+          const colHex = rainbowHex[(c + sp) % rainbowHex.length];
+          batch.add(
+            'prismNeon',
+            crystalGeo,
+            colHex,
+            trs(cxP + Math.cos(ang) * 3.2, h * 0.45, czP + Math.sin(ang) * 3.2, ang, r, h, r, tilt)
+          );
+        }
+      }
+    } else if (theme === 'aegean-caldera') {
+      // Santorini cliffside whitewashed villages, cobalt-blue church domes & Greek windmills
+      const domeGeo = new THREE.SphereGeometry(1, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55);
+      const count = lowDetail ? 42 : 95;
+      for (let hIdx = 0; hIdx < count; hIdx++) {
+        const th = rand() * Math.PI * 2;
+        const rOff = R + 22 + rand() * 68;
+        const pt = ringPoint(th, rOff);
+        const elev = 28 + rand() * 58;
+        const w = 9 + rand() * 9;
+        const d = 8 + rand() * 8;
+        const h = 7 + rand() * 9;
+        batch.add('static', unitBox, 0xf8fafc, trs(pt.x, elev, pt.z, -th, w, h, d));
+        // Every 4th building gets an iconic Santorini cobalt-blue dome
+        if (hIdx % 4 === 0) {
+          batch.add('static', domeGeo, 0x1d4ed8, trs(pt.x, elev + h * 0.48, pt.z, 0, w * 0.46, w * 0.42, w * 0.46));
+        }
+      }
+      // 6 white cylindrical Greek windmills perched along the caldera ridge
+      for (let m = 0; m < 6; m++) {
+        const th = (m / 6) * Math.PI * 2 + 0.2;
+        const pt = ringPoint(th, R + 36);
+        const ym = 52;
+        batch.add('static', unitCyl, 0xffffff, trs(pt.x, ym, pt.z, 0, 8, 16, 8));
+        batch.add('static', new THREE.ConeGeometry(5.2, 6, 10), 0x8b5a2b, trs(pt.x, ym + 11, pt.z));
+      }
     }
   }
 

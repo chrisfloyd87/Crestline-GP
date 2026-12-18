@@ -1,4 +1,52 @@
-export type TrackId = 'dolphin-cove' | 'drake-marina' | 'glacier-bay' | 'typhoon-atoll';
+export type TrackId =
+  | 'dolphin-cove'
+  | 'drake-marina'
+  | 'glacier-bay'
+  | 'typhoon-atoll'
+  | 'amazon-basin'
+  | 'venice-canals'
+  | 'prism-reef'
+  | 'aegean-caldera';
+
+export type CircuitId = 'pacific-cup' | 'world-tour';
+
+export type RaceDifficulty = 'rookie' | 'pro' | 'champion';
+
+export interface DifficultyConfig {
+  id: RaceDifficulty;
+  label: string;
+  tagline: string;
+  waveScale: number;
+  botSkillScale: number;
+  buoyMargin: number;
+}
+
+export const DIFFICULTY_PRESETS: Record<RaceDifficulty, DifficultyConfig> = {
+  rookie: {
+    id: 'rookie',
+    label: 'Rookie',
+    tagline: 'Calmer swells · Forgiving AI',
+    waveScale: 0.72,
+    botSkillScale: 0.84,
+    buoyMargin: 2.4,
+  },
+  pro: {
+    id: 'pro',
+    label: 'Pro',
+    tagline: 'Authentic swells · Competitive AI',
+    waveScale: 1.0,
+    botSkillScale: 0.98,
+    buoyMargin: 1.4,
+  },
+  champion: {
+    id: 'champion',
+    label: 'Champion',
+    tagline: 'Heavy chop · Relentless AI',
+    waveScale: 1.28,
+    botSkillScale: 1.09,
+    buoyMargin: 0.9,
+  },
+};
 
 export type HullId = 'viper' | 'marlin' | 'titan' | 'phantom';
 
@@ -149,6 +197,7 @@ export interface MultiplayerRoomSummary {
   name: string;
   trackId: TrackId;
   laps: number;
+  difficulty?: RaceDifficulty;
   status: 'lobby' | 'countdown' | 'racing' | 'finished';
   players: MultiplayerPlayerInfo[];
   maxPlayers: number;

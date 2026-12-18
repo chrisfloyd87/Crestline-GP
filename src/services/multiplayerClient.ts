@@ -192,6 +192,7 @@ export class MultiplayerClient {
     name: string;
     trackId: TrackId;
     laps: number;
+    difficulty?: import('../types').RaceDifficulty;
     fillBots: boolean;
     uid: string;
     racerName: string;
@@ -218,7 +219,12 @@ export class MultiplayerClient {
     this.send({ type: 'room:ready', ready });
   }
 
-  public updateRoomConfig(config: { trackId?: TrackId; fillBots?: boolean; laps?: number }): void {
+  public updateRoomConfig(config: {
+    trackId?: TrackId;
+    fillBots?: boolean;
+    laps?: number;
+    difficulty?: import('../types').RaceDifficulty;
+  }): void {
     this.send({ type: 'room:config', ...config });
   }
 

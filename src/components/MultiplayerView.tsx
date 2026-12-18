@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { Check, ChevronDown, LogOut, Play, Plus, RefreshCw, Users, Wifi, WifiOff } from 'lucide-react';
-import { getTrackById, TRACKS } from '../game/tracks';
+import { CIRCUITS, getTrackById, TRACKS } from '../game/tracks';
 import type { MultiplayerConnectionStatus } from '../services/multiplayerClient';
 import {
+  DIFFICULTY_PRESETS,
   HULL_SPECS,
   type MultiplayerRoomSummary,
+  type RaceDifficulty,
   type TrackId,
 } from '../types';
 
@@ -15,15 +17,29 @@ interface MultiplayerViewProps {
   rooms: MultiplayerRoomSummary[];
   currentRoom: MultiplayerRoomSummary | null;
   errorMsg: string | null;
+  defaultDifficulty: RaceDifficulty;
   onRetryConnect: () => void;
   onPlaySolo: () => void;
-  onCreateRoom: (params: { name: string; trackId: TrackId; laps: number; fillBots: boolean }) => void;
+  onCreateRoom: (params: {
+    name: string;
+    trackId: TrackId;
+    laps: number;
+    difficulty: RaceDifficulty;
+    fillBots: boolean;
+  }) => void;
   onJoinRoom: (roomId: string) => void;
   onLeaveRoom: () => void;
   onToggleReady: (ready: boolean) => void;
-  onUpdateRoomConfig: (cfg: { trackId?: TrackId; fillBots?: boolean; laps?: number }) => void;
+  onUpdateRoomConfig: (cfg: {
+    trackId?: TrackId;
+    fillBots?: boolean;
+    laps?: number;
+    difficulty?: RaceDifficulty;
+  }) => void;
   onStartRoomRace: () => void;
 }
+
+const DIFFICULTIES: RaceDifficulty[] = ['rookie', 'pro', 'champion'];
 
 export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
   status,
@@ -32,6 +48,7 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
   rooms,
   currentRoom,
   errorMsg,
+  defaultDifficulty,
   onRetryConnect,
   onPlaySolo,
   onCreateRoom,
@@ -44,6 +61,7 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
   const [roomName, setRoomName] = useState('Pacific Wave Lobby');
   const [trackId, setTrackId] = useState<TrackId>('dolphin-cove');
   const [laps, setLaps] = useState(3);
+  const [difficulty, setDifficulty] = useState<RaceDifficulty>(defaultDifficulty);
   const [fillBots, setFillBots] = useState(true);
 
   const connected = status === 'connected';
@@ -59,6 +77,7 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
       name: roomName.trim() || 'Open Water GP',
       trackId,
       laps,
+      difficulty,
       fillBots,
     });
   };
@@ -225,13 +244,38 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
                       onChange={(e) => onUpdateRoomConfig({ trackId: e.target.value as TrackId })}
                       className="w-full appearance-none pl-3 pr-10 py-2 rounded-lg bg-[#0f1e2c] border border-white/15 text-sm text-white disabled:opacity-60 focus:outline-none focus:border-cyan-400"
                     >
-                      {TRACKS.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name} ({t.difficulty})
-                        </option>
+                      {CIRCUITS.map((c) => (
+                        <optgroup key={c.id} label={c.name}>
+                          {TRACKS.filter((t) => t.circuit === c.id).map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name} ({t.difficulty})
+                            </option>
+                          ))}
+                        </optgroup>
                       ))}
                     </select>
                     <ChevronDown className="pointer-events-none w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs text-slate-300">Difficulty</span>
+                  <div className="flex gap-1.5">
+                    {DIFFICULTIES.map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        disabled={!isHost}
+                        onClick={() => onUpdateRoomConfig({ difficulty: d })}
+                        className={`px-2.5 py-1 rounded text-xs font-semibold cursor-pointer disabled:opacity-60 ${
+                          (currentRoom.difficulty ?? 'pro') === d
+                            ? 'bg-cyan-500 text-slate-950'
+                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        {DIFFICULTY_PRESETS[d].label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -385,13 +429,37 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
                     onChange={(e) => setTrackId(e.target.value as TrackId)}
                     className="w-full appearance-none pl-3 pr-10 py-2 rounded-lg bg-[#09131c] border border-white/15 text-sm text-white focus:outline-none focus:border-cyan-400"
                   >
-                    {TRACKS.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.name} — {t.swellLabel}
-                      </option>
+                    {CIRCUITS.map((c) => (
+                      <optgroup key={c.id} label={c.name}>
+                        {TRACKS.filter((t) => t.circuit === c.id).map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name} — {t.swellLabel}
+                          </option>
+                        ))}
+                      </optgroup>
                     ))}
                   </select>
                   <ChevronDown className="pointer-events-none w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-medium text-slate-400">Difficulty</span>
+                <div className="flex gap-1.5">
+                  {DIFFICULTIES.map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setDifficulty(d)}
+                      className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                        difficulty === d
+                          ? 'bg-cyan-500 text-slate-950'
+                          : 'bg-[#09131c] border border-white/10 text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      {DIFFICULTY_PRESETS[d].label}
+                    </button>
+                  ))}
                 </div>
               </div>
 

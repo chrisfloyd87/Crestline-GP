@@ -114,7 +114,16 @@ export async function signOutUser(): Promise<void> {
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const VALID_HULLS: HullId[] = ['viper', 'marlin', 'titan', 'phantom'];
 const VALID_DECALS = ['stripe', 'chevron', 'wave', 'carbon'] as const;
-const VALID_TRACKS: TrackId[] = ['dolphin-cove', 'drake-marina', 'glacier-bay', 'typhoon-atoll'];
+const VALID_TRACKS: TrackId[] = [
+  'dolphin-cove',
+  'drake-marina',
+  'glacier-bay',
+  'typhoon-atoll',
+  'amazon-basin',
+  'venice-canals',
+  'prism-reef',
+  'aegean-caldera',
+];
 
 export function sanitizeRacerName(raw: string): string {
   const cleaned = raw.trim().slice(0, 24);

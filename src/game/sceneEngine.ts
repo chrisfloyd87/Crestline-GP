@@ -1,5 +1,10 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
+  applyDifficultyToTrack,
   buildTrackData,
   getTrackById,
   type BuiltTrackGeometry,
@@ -30,15 +35,17 @@ import {
   buildRaceDayDecor,
   type RaceDayDecor,
 } from './raceDayDecor';
-import type {
-  GhostSample,
-  HullId,
-  RaceFinishEntry,
-  RaceMode,
-  RaceTelemetry,
-  RemoteRacerPacket,
-  TrackId,
-  WatercraftConfig,
+import {
+  DIFFICULTY_PRESETS,
+  type GhostSample,
+  type HullId,
+  type RaceDifficulty,
+  type RaceFinishEntry,
+  type RaceMode,
+  type RaceTelemetry,
+  type RemoteRacerPacket,
+  type TrackId,
+  type WatercraftConfig,
 } from '../types';
 
 // Pre-allocated math helpers (zero GC inside animation loop)
@@ -115,6 +122,7 @@ export interface RaceEngineOptions {
   container: HTMLElement;
   trackId: TrackId;
   mode: RaceMode;
+  difficulty?: RaceDifficulty;
   lapsOverride?: number;
   localPlayerId: string;
   localRacerName: string;
@@ -135,11 +143,13 @@ const BOT_PROFILES: { name: string; hull: HullId; primary: string; accent: strin
 
 export class JetSkiRaceEngine {
   private options: RaceEngineOptions;
+  private difficulty: RaceDifficulty;
   private track: TrackConfig;
   private trackGeom: BuiltTrackGeometry;
   private totalLaps: number;
 
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private isSoftwareGl: boolean;
@@ -147,6 +157,7 @@ export class JetSkiRaceEngine {
 
   private oceanMesh!: THREE.Mesh;
   private waveUniforms!: WaveUniforms;
+  private skyTimeUniform: { value: number } | null = null;
   private decor: RaceDayDecor | null = null;
   private sun!: THREE.DirectionalLight;
   private sunOffset = new THREE.Vector3();
@@ -205,7 +216,8 @@ export class JetSkiRaceEngine {
 
   constructor(options: RaceEngineOptions) {
     this.options = options;
-    this.track = getTrackById(options.trackId);
+    this.difficulty = options.difficulty ?? 'pro';
+    this.track = applyDifficultyToTrack(getTrackById(options.trackId), this.difficulty);
     this.trackGeom = buildTrackData(this.track);
     this.totalLaps = options.lapsOverride ?? this.track.laps;
     this.ghostSamples = options.ghostSamples ?? [];
@@ -232,7 +244,7 @@ export class JetSkiRaceEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = this.track.starrySky ? 1.16 : 1.08;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -263,6 +275,23 @@ export class JetSkiRaceEngine {
     this.buildParticles();
     this.spawnRacers();
 
+    // UE5-inspired UnrealBloomPass post-processing pipeline on hardware GPUs
+    if (!this.isSoftwareGl) {
+      const composer = new EffectComposer(this.renderer);
+      composer.setSize(width, height);
+      composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      composer.addPass(new RenderPass(this.scene, this.camera));
+      const bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(width, height),
+        this.track.bloomStrength ?? 0.3,
+        0.55,
+        this.track.starrySky ? 0.58 : 0.84
+      );
+      composer.addPass(bloomPass);
+      composer.addPass(new OutputPass());
+      this.composer = composer;
+    }
+
     // Context loss safety
     this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
     window.addEventListener('keydown', this.onKeyDown);
@@ -280,8 +309,12 @@ export class JetSkiRaceEngine {
   }
 
   private buildSkyAndLighting(): void {
-    // Procedural gradient sky dome
-    const skyGeo = new THREE.SphereGeometry(850, 24, 16);
+    // Procedural atmospheric sky dome with volumetric-style clouds OR cosmic aurora starfield
+    const skyGeo = new THREE.SphereGeometry(850, 28, 18);
+    const skyTimeUniform = { value: this.waveClock };
+    this.skyTimeUniform = skyTimeUniform;
+    const isStarry = Boolean(this.track.starrySky);
+
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -292,6 +325,8 @@ export class JetSkiRaceEngine {
         sunDir: {
           value: new THREE.Vector3(...this.track.sunPosition).normalize(),
         },
+        uSkyTime: skyTimeUniform,
+        uStarry: { value: isStarry ? 1.0 : 0.0 },
       },
       vertexShader: `
         varying vec3 vWorldDir;
@@ -306,14 +341,52 @@ export class JetSkiRaceEngine {
         uniform vec3 horizonColor;
         uniform vec3 sunColor;
         uniform vec3 sunDir;
+        uniform float uSkyTime;
+        uniform float uStarry;
         varying vec3 vWorldDir;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+
         void main() {
           vec3 dir = normalize(vWorldDir);
           float h = clamp(dir.y * 1.45, 0.0, 1.0);
           vec3 sky = mix(horizonColor, topColor, pow(h, 0.65));
-          float sunDot = max(dot(dir, sunDir), 0.0);
-          sky += sunColor * pow(sunDot, 48.0) * 0.65;
-          sky += sunColor * pow(sunDot, 6.0) * 0.16;
+
+          if (uStarry > 0.5) {
+            // Crisp cosmic starfield
+            vec2 starUv = floor(dir.xz / max(0.18, dir.y + 0.32) * 85.0);
+            float sHash = hash21(starUv);
+            if (sHash > 0.991 && dir.y > 0.04) {
+              float twinkle = 0.6 + 0.4 * sin(uSkyTime * 3.5 + sHash * 200.0);
+              sky += vec3(0.85, 0.92, 1.0) * twinkle * smoothstep(0.04, 0.25, dir.y);
+            }
+            // Animated Aurora Borealis ribbons across the night sky
+            float waveA = sin(dir.x * 5.0 + dir.z * 3.2 + uSkyTime * 0.35);
+            float waveB = cos(dir.x * 8.5 - dir.z * 4.0 - uSkyTime * 0.24);
+            float band = exp(-pow((dir.y - (0.28 + waveA * 0.09)) * 7.5, 2.0));
+            float curtain = smoothstep(0.1, 0.95, 0.5 + 0.5 * waveB);
+            vec3 auroraCol = mix(vec3(0.08, 0.95, 0.65), vec3(0.85, 0.25, 0.98), 0.5 + 0.5 * sin(dir.x * 3.0 + uSkyTime * 0.2));
+            sky += auroraCol * band * curtain * 0.72;
+          } else {
+            // Soft layered sunlit clouds
+            vec2 cUv = dir.xz / (max(0.12, dir.y) + 0.24) * 1.15 + vec2(uSkyTime * 0.008, uSkyTime * 0.004);
+            float n1 = sin(cUv.x * 2.1 + sin(cUv.y * 1.8)) * cos(cUv.y * 2.3 - cos(cUv.x * 1.4));
+            float n2 = sin(cUv.x * 4.7 - cUv.y * 3.1) * 0.5;
+            float cloud = smoothstep(0.32, 0.92, (n1 + n2) * 0.5 + 0.35) * smoothstep(0.04, 0.32, dir.y) * (1.0 - smoothstep(0.55, 0.95, dir.y));
+            vec3 cloudCol = mix(vec3(0.95, 0.97, 1.0), sunColor, 0.35);
+            sky = mix(sky, cloudCol, cloud * 0.42);
+
+            // Bright solar disc & warm atmospheric scatter
+            float sunDot = max(dot(dir, sunDir), 0.0);
+            sky += sunColor * smoothstep(0.997, 0.9994, sunDot) * 2.2;
+            sky += sunColor * pow(sunDot, 48.0) * 0.68;
+            sky += sunColor * pow(sunDot, 6.0) * 0.18;
+          }
+
           gl_FragColor = vec4(sky, 1.0);
         }
       `,
@@ -360,12 +433,15 @@ export class JetSkiRaceEngine {
       uDeepColor: { value: new THREE.Color(this.track.waterDeepHex) },
       uShallowColor: { value: new THREE.Color(this.track.waterShallowHex) },
       uFoamColor: { value: new THREE.Color(this.track.waterFoamHex) },
+      uSunColor: { value: new THREE.Color(this.track.sunColorHex) },
+      uSunDir: { value: new THREE.Vector3(...this.track.sunPosition).normalize() },
+      uRainbow: { value: this.track.rainbowWater ? 1.0 : 0.0 },
     };
 
     const oceanMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(this.track.waterDeepHex),
-      roughness: 0.08,
-      metalness: 0.14,
+      roughness: this.track.rainbowWater ? 0.12 : 0.07,
+      metalness: this.track.rainbowWater ? 0.25 : 0.16,
     });
 
     oceanMat.onBeforeCompile = (shader) => {
@@ -373,6 +449,9 @@ export class JetSkiRaceEngine {
       shader.uniforms.uDeepColor = colorUniforms.uDeepColor;
       shader.uniforms.uShallowColor = colorUniforms.uShallowColor;
       shader.uniforms.uFoamColor = colorUniforms.uFoamColor;
+      shader.uniforms.uSunColor = colorUniforms.uSunColor;
+      shader.uniforms.uSunDir = colorUniforms.uSunDir;
+      shader.uniforms.uRainbow = colorUniforms.uRainbow;
 
       shader.vertexShader =
         `
@@ -407,6 +486,9 @@ export class JetSkiRaceEngine {
         uniform vec3 uDeepColor;
         uniform vec3 uShallowColor;
         uniform vec3 uFoamColor;
+        uniform vec3 uSunColor;
+        uniform vec3 uSunDir;
+        uniform float uRainbow;
         varying vec3 vWorldPos;
         ` + shader.fragmentShader;
 
@@ -419,22 +501,50 @@ export class JetSkiRaceEngine {
         vec3 w = crestWave(vWorldPos.xz, camDist, fFoam);
 
         // High-frequency surface ripples that fade cleanly with distance
-        float detFade = 1.0 - smoothstep(25.0, 140.0, camDist);
+        float detFade = 1.0 - smoothstep(25.0, 145.0, camDist);
         float p1 = vWorldPos.x * 0.92 + vWorldPos.z * 0.54 - uTime * 2.4;
         float p2 = vWorldPos.x * -0.48 + vWorldPos.z * 1.15 - uTime * 1.9;
         float p3 = vWorldPos.x * 1.65 - vWorldPos.z * 1.32 + uTime * 2.9;
-        float rDx = (cos(p1) * 0.042 - cos(p2) * 0.028 + cos(p3) * 0.022) * detFade;
-        float rDz = (cos(p1) * 0.025 + cos(p2) * 0.048 - cos(p3) * 0.018) * detFade;
+        float rDx = (cos(p1) * 0.045 - cos(p2) * 0.03 + cos(p3) * 0.024) * detFade;
+        float rDz = (cos(p1) * 0.026 + cos(p2) * 0.05 - cos(p3) * 0.02) * detFade;
         vec3 oceanN = normalize(vec3(-(w.y + rDx), 1.0, -(w.z + rDz)));
 
         float crestMix = smoothstep(-0.65, 1.25, w.x);
         vec3 waterCol = mix(uDeepColor, uShallowColor, crestMix * 0.88);
-        // Subtle subsurface turquoise glow on backlit wave crests
-        float sss = smoothstep(0.25, 1.35, w.x) * (0.4 + 0.6 * detFade);
-        waterCol += uShallowColor * sss * 0.22;
+        // Subsurface turquoise glow on backlit wave crests
+        float sss = smoothstep(0.22, 1.35, w.x) * (0.4 + 0.6 * detFade);
+        waterCol += uShallowColor * sss * 0.25;
+
+        // Crisp Fresnel + specular sparkle glints on wave facets
+        vec3 viewDirW = normalize(cameraPosition - vWorldPos);
+        float fresnel = pow(1.0 - max(dot(viewDirW, oceanN), 0.0), 4.0);
+        vec3 halfV = normalize(viewDirW + uSunDir);
+        float glint = pow(max(dot(oceanN, halfV), 0.0), 160.0) * (0.4 + 0.6 * detFade);
+        waterCol += uSunColor * glint * 0.85;
+
+        // Mario Kart Rainbow Road style iridescent prism water for Prism Tideway!
+        vec3 prismGlow = vec3(0.0);
+        if (uRainbow > 0.5) {
+          float bandPhase = (vWorldPos.x * 0.026 + vWorldPos.z * 0.026) - uTime * 0.85 + w.x * 0.95;
+          vec3 rainbow = 0.55 + 0.45 * cos(6.28318 * (bandPhase + vec3(0.0, 0.33, 0.67)));
+          // Luminous flowing rainbow bands + extra vivid crest sheen
+          waterCol = mix(waterCol * 0.65, rainbow * 1.05, 0.58 + 0.32 * fresnel + 0.22 * crestMix);
+          prismGlow = rainbow * (0.28 + 0.48 * crestMix + 0.35 * fresnel);
+        }
+
         float rippleShimmer = (sin(p1) + sin(p2)) * 0.5 * detFade;
         float foamMask = smoothstep(0.30, 0.88, fFoam + rippleShimmer * 0.09);
         diffuseColor.rgb = mix(waterCol, uFoamColor, foamMask * 0.82);
+        `
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        `
+        #include <emissivemap_fragment>
+        if (uRainbow > 0.5) {
+          totalEmissiveRadiance += prismGlow;
+        }
         `
       );
 
@@ -503,12 +613,28 @@ export class JetSkiRaceEngine {
     bannerTex.colorSpace = THREE.SRGBColorSpace;
     bannerTex.anisotropy = Math.max(1, maxAniso);
 
-    const bannerGeo = new THREE.BoxGeometry(halfGate * 2 + 1.2, 2.6, 0.8);
-    const bannerMat = new THREE.MeshStandardMaterial({ map: bannerTex, roughness: 0.38, metalness: 0.1 });
-    const bannerMesh = new THREE.Mesh(bannerGeo, bannerMat);
-    bannerMesh.position.set(0, 11.2, 0);
-    bannerMesh.castShadow = true;
-    archGroup.add(bannerMesh);
+    const bannerW = halfGate * 2 + 1.2;
+    const bannerGeo = new THREE.BoxGeometry(bannerW, 2.6, 0.8);
+    const bannerFrame = new THREE.Mesh(bannerGeo, trussMat);
+    bannerFrame.position.set(0, 11.2, 0);
+    bannerFrame.castShadow = true;
+    archGroup.add(bannerFrame);
+
+    const bannerMat = new THREE.MeshStandardMaterial({
+      map: bannerTex,
+      emissiveMap: bannerTex,
+      emissive: 0xffffff,
+      emissiveIntensity: 0.28,
+      roughness: 0.36,
+      metalness: 0.1,
+    });
+    const signGeo = new THREE.PlaneGeometry(bannerW - 0.1, 2.45);
+    const backSign = new THREE.Mesh(signGeo, bannerMat);
+    backSign.position.set(0, 11.2, -0.42);
+    backSign.rotation.y = Math.PI;
+    const frontSign = new THREE.Mesh(signGeo, bannerMat);
+    frontSign.position.set(0, 11.2, 0.42);
+    archGroup.add(backSign, frontSign);
 
     this.scene.add(archGroup);
 
@@ -989,7 +1115,7 @@ export class JetSkiRaceEngine {
           z: bz,
           yaw: start.yaw,
           waveHeight: bw.height,
-          botSkill: bot.skill,
+          botSkill: Math.min(1.08, bot.skill * DIFFICULTY_PRESETS[this.difficulty].botSkillScale),
           botLaneBias: bot.lane,
         });
         this.botStates.push(bState);
@@ -1112,6 +1238,7 @@ export class JetSkiRaceEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.composer?.setSize(w, h);
   };
 
   private onContextLost = (e: Event): void => {
@@ -1193,9 +1320,10 @@ export class JetSkiRaceEngine {
 
       // Crossed the buoy plane within racing corridor
       if (prevDot < 0 && forwardDot >= 0 && Math.abs(lateralDot) < this.track.courseWidth * 1.15) {
+        const margin = DIFFICULTY_PRESETS[this.difficulty].buoyMargin;
         const passedCorrect =
-          (buoy.side === 'right' && lateralDot >= -1.2) ||
-          (buoy.side === 'left' && lateralDot <= 1.2);
+          (buoy.side === 'right' && lateralDot >= -margin) ||
+          (buoy.side === 'left' && lateralDot <= margin);
 
         if (passedCorrect) {
           state.buoysCleared += 1;
@@ -1300,7 +1428,10 @@ export class JetSkiRaceEngine {
     rig.handlebarPivot.rotation.y = -st.steerVisual * 0.42;
     rig.nozzlePivot.rotation.y = st.steerVisual * 0.35;
     rig.riderGroup.rotation.z = st.riderLean;
+    rig.riderGroup.rotation.x = st.inWater ? Math.min(0.22, st.speed / 190) : -0.14;
     rig.riderGroup.position.y = st.inWater ? 0.72 : 0.84;
+    rig.helmetGroup.rotation.y = -st.steerVisual * 0.32;
+    rig.helmetGroup.rotation.z = st.riderLean * 0.35;
 
     const glowMat = rig.boostGlow.material as THREE.MeshBasicMaterial;
     glowMat.opacity = st.boostTimer > 0 ? 0.85 : Math.max(0, (st.throttleVisual - 0.5) * 0.3);
@@ -1414,6 +1545,9 @@ export class JetSkiRaceEngine {
     const snapZ = Math.round(this.localState.z / cellSnap) * cellSnap;
     this.oceanMesh.position.set(snapX, 0, snapZ);
     this.waveUniforms.uTime.value = this.waveClock;
+    if (this.skyTimeUniform) {
+      this.skyTimeUniform.value = this.waveClock;
+    }
 
     // 1b. Keep directional sun shadow frustum centered on the player
     this.sun.position.set(
@@ -1958,7 +2092,11 @@ export class JetSkiRaceEngine {
       this.emitTelemetry(now);
     }
 
-    this.renderer.render(this.scene, this.camera);
+    if (this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
@@ -1979,6 +2117,8 @@ export class JetSkiRaceEngine {
     this.audio.dispose();
     this.decor?.dispose();
     this.decor = null;
+    this.composer?.dispose();
+    this.composer = null;
     this.localRig?.dispose();
     this.ghostRig?.dispose();
     this.botRigs.forEach((r) => r.dispose());

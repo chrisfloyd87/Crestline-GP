@@ -19,9 +19,11 @@ import {
 import { JetSkiRaceEngine } from '../game/sceneEngine';
 import { buildTrackData, getTrackById } from '../game/tracks';
 import {
+  DIFFICULTY_PRESETS,
   formatRaceTime,
   HULL_SPECS,
   type GhostSample,
+  type RaceDifficulty,
   type RaceFinishEntry,
   type RaceMode,
   type RaceTelemetry,
@@ -33,6 +35,7 @@ import {
 interface RaceViewportProps {
   trackId: TrackId;
   mode: RaceMode;
+  difficulty: RaceDifficulty;
   lapsOverride?: number;
   tournamentTitle?: string;
   localPlayerId: string;
@@ -59,6 +62,7 @@ const ORDINAL = (n: number) => {
 export const RaceViewport: React.FC<RaceViewportProps> = ({
   trackId,
   mode,
+  difficulty,
   lapsOverride,
   tournamentTitle,
   localPlayerId,
@@ -131,6 +135,7 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
         container,
         trackId,
         mode,
+        difficulty,
         lapsOverride,
         localPlayerId,
         localRacerName,
@@ -300,7 +305,8 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
           <div className="hidden sm:block pl-2 border-l border-white/10">
             <div className="text-[11px] font-medium text-slate-400">{track.name}</div>
             <div className="text-xs text-slate-300">
-              {tournamentTitle ? tournamentTitle : mode === 'time_trial' ? 'Time Trial' : mode === 'multiplayer' ? 'Online GP' : 'Championship'}
+              {tournamentTitle ? tournamentTitle : mode === 'time_trial' ? 'Time Trial' : mode === 'multiplayer' ? 'Online GP' : 'Championship'} ·{' '}
+              <span className="text-cyan-300 font-semibold">{DIFFICULTY_PRESETS[difficulty].label}</span>
             </div>
           </div>
         </div>

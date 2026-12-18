@@ -49,6 +49,7 @@ interface RoomRecord {
   name: string;
   trackId: string;
   laps: number;
+  difficulty: 'rookie' | 'pro' | 'champion';
   status: 'lobby' | 'countdown' | 'racing' | 'finished';
   maxPlayers: number;
   fillBots: boolean;
@@ -57,7 +58,17 @@ interface RoomRecord {
   players: Map<string, RoomPlayer>;
 }
 
-const VALID_TRACKS = new Set(['dolphin-cove', 'drake-marina', 'glacier-bay', 'typhoon-atoll']);
+const VALID_TRACKS = new Set([
+  'dolphin-cove',
+  'drake-marina',
+  'glacier-bay',
+  'typhoon-atoll',
+  'amazon-basin',
+  'venice-canals',
+  'prism-reef',
+  'aegean-caldera',
+]);
+const VALID_DIFFICULTIES = new Set(['rookie', 'pro', 'champion']);
 const rooms = new Map<string, RoomRecord>();
 const clientToRoom = new Map<string, string>();
 const allSockets = new Map<string, WebSocket>();
@@ -78,6 +89,7 @@ function serializeRoom(room: RoomRecord) {
     name: room.name,
     trackId: room.trackId,
     laps: room.laps,
+    difficulty: room.difficulty,
     status: room.status,
     maxPlayers: room.maxPlayers,
     fillBots: room.fillBots,
@@ -244,6 +256,10 @@ async function startServer(): Promise<void> {
           name: roomName,
           trackId,
           laps,
+          difficulty:
+            typeof msg.difficulty === 'string' && VALID_DIFFICULTIES.has(msg.difficulty)
+              ? (msg.difficulty as 'rookie' | 'pro' | 'champion')
+              : 'pro',
           status: 'lobby',
           maxPlayers: 6,
           fillBots,
@@ -344,6 +360,9 @@ async function startServer(): Promise<void> {
         }
         if (typeof msg.laps === 'number' && msg.laps >= 1 && msg.laps <= 5) {
           room.laps = Math.floor(msg.laps);
+        }
+        if (typeof msg.difficulty === 'string' && VALID_DIFFICULTIES.has(msg.difficulty)) {
+          room.difficulty = msg.difficulty as 'rookie' | 'pro' | 'champion';
         }
         broadcastToRoom(room, { type: 'room:updated', room: serializeRoom(room) });
         broadcastRoomList();

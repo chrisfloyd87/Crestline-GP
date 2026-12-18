@@ -21,10 +21,12 @@ import {
 import {
   loadGhostReplay,
   loadLocalCraft,
+  loadLocalDifficulty,
   loadLocalRacerName,
   loadLocalRecords,
   saveGhostReplay,
   saveLocalCraft,
+  saveLocalDifficulty,
   saveLocalRacerName,
   saveLocalRecord,
 } from './services/localRecords';
@@ -41,6 +43,7 @@ import type {
   GhostSample,
   MultiplayerRoomSummary,
   PlayerProfile,
+  RaceDifficulty,
   RaceFinishEntry,
   RaceMode,
   RemoteRacerPacket,
@@ -54,6 +57,7 @@ interface ActiveRaceSession {
   key: number;
   trackId: TrackId;
   mode: RaceMode;
+  difficulty: RaceDifficulty;
   lapsOverride?: number;
   fillBots: boolean;
   waveEpochOffsetSec?: number;
@@ -77,7 +81,13 @@ export default function App() {
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
   const [racerName, setRacerName] = useState<string>(() => loadLocalRacerName());
   const [craft, setCraft] = useState<WatercraftConfig>(() => loadLocalCraft());
+  const [difficulty, setDifficulty] = useState<RaceDifficulty>(() => loadLocalDifficulty());
   const [authError, setAuthError] = useState<string | null>(null);
+
+  const handleChangeDifficulty = (next: RaceDifficulty) => {
+    setDifficulty(next);
+    saveLocalDifficulty(next);
+  };
 
   // Records & Tournaments
   const [cloudRecords, setCloudRecords] = useState<TrackRecord[]>([]);
@@ -188,6 +198,7 @@ export default function App() {
           key: Date.now(),
           trackId: room.trackId,
           mode: 'multiplayer',
+          difficulty: room.difficulty ?? 'pro',
           lapsOverride: room.laps,
           fillBots: room.fillBots,
           waveEpochOffsetSec,
@@ -244,6 +255,7 @@ export default function App() {
       key: Date.now(),
       trackId,
       mode,
+      difficulty,
       fillBots: mode === 'race',
     });
   };
@@ -254,6 +266,7 @@ export default function App() {
       key: Date.now(),
       trackId,
       mode: 'tournament',
+      difficulty,
       fillBots: true,
       tournament,
     });
@@ -454,6 +467,8 @@ export default function App() {
             <TracksView
               craft={craft}
               racerName={racerName}
+              difficulty={difficulty}
+              onChangeDifficulty={handleChangeDifficulty}
               records={mergedRecords}
               localUserId={localUserId}
               onStartRace={handleStartSoloRace}
@@ -469,6 +484,7 @@ export default function App() {
               rooms={mpRooms}
               currentRoom={currentRoom}
               errorMsg={mpError}
+              defaultDifficulty={difficulty}
               onRetryConnect={() => mpClientRef.current?.retry()}
               onPlaySolo={() => setActiveTab('tracks')}
               onCreateRoom={(params) =>
@@ -560,6 +576,7 @@ export default function App() {
             key={raceSession.key}
             trackId={raceSession.trackId}
             mode={raceSession.mode}
+            difficulty={raceSession.difficulty}
             lapsOverride={raceSession.lapsOverride}
             tournamentTitle={raceSession.tournament?.title}
             localPlayerId={mpClientId ?? localUserId}
