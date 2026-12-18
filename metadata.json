@@ -1,0 +1,6 @@
+{
+  "name": "Crestline GP",
+  "description": "Wave Race-inspired 3D jet ski racing game with realistic Gerstner water physics, watercraft customization, time trials, personal records, track leaderboards, and live online multiplayer tournaments.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

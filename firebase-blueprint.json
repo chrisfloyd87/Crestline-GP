@@ -1,0 +1,92 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Private player profile storing racer display name, watercraft customization, and career stats.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "racerName": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "craft": { "type": "object", "description": "Watercraft hull, paint colors, decal, number plate, and tuning." },
+        "totalRaces": { "type": "number" },
+        "totalWins": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "racerName", "craft", "totalRaces", "totalWins", "createdAt", "updatedAt"]
+    },
+    "TrackRecord": {
+      "title": "TrackRecord",
+      "description": "Public personal best and track leaderboard record per player, track, and race mode.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "racerName": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "trackId": { "type": "string", "enum": ["dolphin-cove", "drake-marina", "glacier-bay", "typhoon-atoll"] },
+        "mode": { "type": "string", "enum": ["race", "time_trial"] },
+        "totalTimeMs": { "type": "number" },
+        "bestLapMs": { "type": "number" },
+        "craftHull": { "type": "string", "enum": ["viper", "marlin", "titan", "phantom"] },
+        "craftColor": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "racerName", "trackId", "mode", "totalTimeMs", "bestLapMs", "craftHull", "craftColor", "isPublic", "createdAt", "updatedAt"]
+    },
+    "Tournament": {
+      "title": "Tournament",
+      "description": "Online jet ski racing cup across 1 to 4 courses with status lifecycle.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 3, "maxLength": 48 },
+        "hostUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostName": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "trackIds": { "type": "array", "description": "1 to 4 valid track IDs." },
+        "status": { "type": "string", "enum": ["open", "active", "completed"] },
+        "maxEntries": { "type": "number" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "hostUid", "hostName", "trackIds", "status", "maxEntries", "isPublic", "createdAt", "updatedAt"]
+    },
+    "TournamentEntry": {
+      "title": "TournamentEntry",
+      "description": "Individual competitor standings entry inside a tournament subcollection.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "racerName": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "craftHull": { "type": "string", "enum": ["viper", "marlin", "titan", "phantom"] },
+        "craftColor": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "points": { "type": "number" },
+        "totalTimeMs": { "type": "number" },
+        "bestLapMs": { "type": "number" },
+        "completedTracks": { "type": "array", "description": "Up to 4 completed track IDs." },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "racerName", "craftHull", "craftColor", "points", "totalTimeMs", "bestLapMs", "completedTracks", "isPublic", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/profiles/{uid}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Private per-user profile and customized watercraft specification."
+    },
+    "/records/{recordId}": {
+      "schema": { "$ref": "#/entities/TrackRecord" },
+      "description": "Public personal best records and global top times per course and race mode."
+    },
+    "/tournaments/{tournamentId}": {
+      "schema": { "$ref": "#/entities/Tournament" },
+      "description": "Online racing tournaments and Grand Prix cups."
+    },
+    "/tournaments/{tournamentId}/entries/{entryUid}": {
+      "schema": { "$ref": "#/entities/TournamentEntry" },
+      "description": "Competitor entries and cumulative scores for a specific tournament."
+    }
+  }
+}

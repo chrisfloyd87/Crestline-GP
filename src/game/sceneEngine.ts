@@ -1,0 +1,1859 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import {
+  buildTrackData,
+  getTrackById,
+  type BuiltTrackGeometry,
+  type TrackConfig,
+} from './tracks';
+import {
+  computeBotInput,
+  createInitialCraftState,
+  projectOntoTrack,
+  sampleGerstnerWater,
+  stepCraftPhysics,
+  type CraftInput,
+  type CraftPhysicsState,
+} from './waterPhysics';
+import { buildWatercraftRig, type WatercraftRig } from './watercraftMesh';
+import { RaceAudioEngine } from './audioEngine';
+import type {
+  GhostSample,
+  HullId,
+  RaceFinishEntry,
+  RaceMode,
+  RaceTelemetry,
+  RemoteRacerPacket,
+  TrackId,
+  WatercraftConfig,
+} from '../types';
+
+// Pre-allocated math helpers (zero GC inside animation loop)
+const _dummy = new THREE.Object3D();
+const _camTargetPos = new THREE.Vector3();
+const _camLookAt = new THREE.Vector3();
+const _camCurrentLook = new THREE.Vector3();
+const _tempColor = new THREE.Color();
+
+interface Particle {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  maxAge: number;
+  scale: number;
+  isWake: boolean;
+}
+
+interface RemoteVisual {
+  id: string;
+  racerName: string;
+  craft: WatercraftConfig;
+  rig: WatercraftRig;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  targetYaw: number;
+  targetPitch: number;
+  targetRoll: number;
+  speed: number;
+  lap: number;
+  progress: number;
+  turboLevel: number;
+  finished: boolean;
+  finishTimeMs: number;
+  bestLapMs: number;
+}
+
+interface BuoyVisual {
+  group: THREE.Group;
+  beaconMesh: THREE.Mesh;
+  arrowGroup: THREE.Group;
+  side: 'left' | 'right';
+  x: number;
+  z: number;
+  dirX: number;
+  dirZ: number;
+}
+
+interface DolphinVisual {
+  group: THREE.Group;
+  centerX: number;
+  centerZ: number;
+  radius: number;
+  phaseOffset: number;
+  speed: number;
+}
+
+export interface RaceEngineOptions {
+  container: HTMLElement;
+  trackId: TrackId;
+  mode: RaceMode;
+  lapsOverride?: number;
+  localPlayerId: string;
+  localRacerName: string;
+  localCraft: WatercraftConfig;
+  fillBots: boolean;
+  waveEpochOffsetSec?: number;
+  ghostSamples?: GhostSample[];
+  onTelemetry: (telemetry: RaceTelemetry) => void;
+  onFinish: (results: RaceFinishEntry[], recordedGhost: GhostSample[]) => void;
+  onSendNetworkState?: (packet: RemoteRacerPacket) => void;
+}
+
+const BOT_PROFILES: { name: string; hull: HullId; primary: string; accent: string; trim: string; number: number; skill: number; lane: number }[] = [
+  { name: 'K. Takahashi', hull: 'marlin', primary: '#ef4444', accent: '#facc15', trim: '#ffffff', number: 12, skill: 0.96, lane: -0.5 },
+  { name: 'M. Lindqvist', hull: 'phantom', primary: '#10b981', accent: '#38bdf8', trim: '#f8fafc', number: 27, skill: 0.92, lane: 0.55 },
+  { name: 'D. Callahan', hull: 'titan', primary: '#f97316', accent: '#0f172a', trim: '#fef3c7', number: 88, skill: 0.88, lane: 0.05 },
+];
+
+export class JetSkiRaceEngine {
+  private options: RaceEngineOptions;
+  private track: TrackConfig;
+  private trackGeom: BuiltTrackGeometry;
+  private totalLaps: number;
+
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private isSoftwareGl: boolean;
+  private audio = new RaceAudioEngine();
+
+  private oceanMesh!: THREE.Mesh;
+  private oceanUniforms: {
+    uTime: { value: number };
+    uWaveParams: { value: THREE.Vector4[] };
+    uWaveDirs: { value: THREE.Vector2[] };
+    uDeepColor: { value: THREE.Color };
+    uShallowColor: { value: THREE.Color };
+    uFoamColor: { value: THREE.Color };
+  } | null = null;
+
+  private localState!: CraftPhysicsState;
+  private localRig!: WatercraftRig;
+  private botStates: CraftPhysicsState[] = [];
+  private botRigs: Map<string, WatercraftRig> = new Map();
+  private remoteRacers: Map<string, RemoteVisual> = new Map();
+  private ghostRig: WatercraftRig | null = null;
+  private ghostSamples: GhostSample[] = [];
+  private recordedGhost: GhostSample[] = [];
+  private lastGhostSampleSec = -1;
+
+  private buoys: BuoyVisual[] = [];
+  private rampMeshes: { mesh: THREE.Group; x: number; z: number; yaw: number }[] = [];
+  private dolphins: DolphinVisual[] = [];
+
+  // Instanced spray & wake particle pool
+  private particles: Particle[] = [];
+  private particleMesh!: THREE.InstancedMesh;
+  private particleCursor = 0;
+
+  // Input state
+  private keys = new Set<string>();
+  private touchInput = { throttle: 0, brake: 0, steer: 0, boost: false, trick: false };
+
+  // Race timing & UI state
+  private phase: 'countdown' | 'racing' | 'finished' = 'countdown';
+  private countdownTimer = 3.2;
+  private lastCountdownInt = 4;
+  private raceElapsedMs = 0;
+  private waveClock = 0;
+  private paused = false;
+  private cameraMode: 'chase' | 'action' | 'cockpit' = 'chase';
+  private stuntBanner: string | null = null;
+  private stuntBannerTimer = 0;
+  private buoyBanner: { text: string; kind: 'hit' | 'miss' | 'lap' } | null = null;
+  private buoyBannerTimer = 0;
+  private prevLocalBuoyDot = -1;
+  private prevBotBuoyDots = new Map<string, number>();
+
+  private frameId = 0;
+  private lastFrameTs = performance.now();
+  private lastTelemetryTs = 0;
+  private lastNetworkSendTs = 0;
+  private finishEmitted = false;
+  private disposed = false;
+
+  constructor(options: RaceEngineOptions) {
+    this.options = options;
+    this.track = getTrackById(options.trackId);
+    this.trackGeom = buildTrackData(this.track);
+    this.totalLaps = options.lapsOverride ?? this.track.laps;
+    this.ghostSamples = options.ghostSamples ?? [];
+    this.waveClock = options.waveEpochOffsetSec ?? 0;
+
+    // Detect software WebGL strictly by GPU renderer string
+    this.isSoftwareGl = (() => {
+      const gl = document.createElement('canvas').getContext('webgl2');
+      if (!gl) return true;
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+      const gpu = String(gl.getParameter(param));
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    })();
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    const width = options.container.clientWidth || window.innerWidth;
+    const height = options.container.clientHeight || window.innerHeight;
+    this.renderer.setSize(width, height);
+    options.container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(this.track.skyHorizonHex);
+    this.scene.fog = new THREE.FogExp2(this.track.fogHex, this.track.fogDensity);
+
+    // Studio environment reflection map
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+
+    this.camera = new THREE.PerspectiveCamera(64, width / height, 0.25, 1100);
+
+    this.buildSkyAndLighting();
+    this.buildGerstnerOcean();
+    this.buildTrackEnvironment();
+    this.buildParticles();
+    this.spawnRacers();
+
+    // Context loss safety
+    this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('resize', this.onResize);
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    // Initialize camera smoothly behind local craft
+    this.snapCameraInitial();
+    this.lastFrameTs = performance.now();
+    this.tick();
+  }
+
+  private buildSkyAndLighting(): void {
+    // Procedural gradient sky dome
+    const skyGeo = new THREE.SphereGeometry(850, 24, 16);
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        topColor: { value: new THREE.Color(this.track.skyTopHex) },
+        horizonColor: { value: new THREE.Color(this.track.skyHorizonHex) },
+        sunColor: { value: new THREE.Color(this.track.sunColorHex) },
+        sunDir: {
+          value: new THREE.Vector3(...this.track.sunPosition).normalize(),
+        },
+      },
+      vertexShader: `
+        varying vec3 vWorldDir;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldDir = normalize(position);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 topColor;
+        uniform vec3 horizonColor;
+        uniform vec3 sunColor;
+        uniform vec3 sunDir;
+        varying vec3 vWorldDir;
+        void main() {
+          vec3 dir = normalize(vWorldDir);
+          float h = clamp(dir.y * 1.45, 0.0, 1.0);
+          vec3 sky = mix(horizonColor, topColor, pow(h, 0.65));
+          float sunDot = max(dot(dir, sunDir), 0.0);
+          sky += sunColor * pow(sunDot, 48.0) * 0.65;
+          sky += sunColor * pow(sunDot, 6.0) * 0.16;
+          gl_FragColor = vec4(sky, 1.0);
+        }
+      `,
+    });
+    const skyDome = new THREE.Mesh(skyGeo, skyMat);
+    this.scene.add(skyDome);
+
+    // Warm key sun light + cool hemisphere fill
+    const sun = new THREE.DirectionalLight(this.track.sunColorHex, this.track.sunIntensity);
+    sun.position.set(...this.track.sunPosition);
+    sun.castShadow = !this.isSoftwareGl;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.near = 20;
+    sun.shadow.camera.far = 520;
+    sun.shadow.camera.left = -160;
+    sun.shadow.camera.right = 160;
+    sun.shadow.camera.top = 160;
+    sun.shadow.camera.bottom = -160;
+    sun.shadow.bias = -0.0005;
+    sun.shadow.normalBias = 0.03;
+    this.scene.add(sun);
+
+    const hemi = new THREE.HemisphereLight(this.track.hemiSkyHex, this.track.hemiGroundHex, 1.05);
+    this.scene.add(hemi);
+  }
+
+  private buildGerstnerOcean(): void {
+    // High-resolution ocean grid centered dynamically around the player in world-snapped steps
+    const segments = 128;
+    const size = 960;
+    const oceanGeo = new THREE.PlaneGeometry(size, size, segments, segments);
+    oceanGeo.rotateX(-Math.PI / 2);
+
+    const waveParams = this.track.waves.map(
+      (w) => new THREE.Vector4(w.amplitude, w.wavelength, w.steepness, w.speed)
+    );
+    const waveDirs = this.track.waves.map((w) => new THREE.Vector2(w.dirX, w.dirZ));
+
+    const uniforms = {
+      uTime: { value: this.waveClock },
+      uWaveParams: { value: waveParams },
+      uWaveDirs: { value: waveDirs },
+      uDeepColor: { value: new THREE.Color(this.track.waterDeepHex) },
+      uShallowColor: { value: new THREE.Color(this.track.waterShallowHex) },
+      uFoamColor: { value: new THREE.Color(this.track.waterFoamHex) },
+    };
+    this.oceanUniforms = uniforms;
+
+    const oceanMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(this.track.waterDeepHex),
+      roughness: 0.16,
+      metalness: 0.22,
+    });
+
+    oceanMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = uniforms.uTime;
+      shader.uniforms.uWaveParams = uniforms.uWaveParams;
+      shader.uniforms.uWaveDirs = uniforms.uWaveDirs;
+      shader.uniforms.uDeepColor = uniforms.uDeepColor;
+      shader.uniforms.uShallowColor = uniforms.uShallowColor;
+      shader.uniforms.uFoamColor = uniforms.uFoamColor;
+
+      shader.vertexShader =
+        `
+        uniform float uTime;
+        uniform vec4 uWaveParams[4];
+        uniform vec2 uWaveDirs[4];
+        varying float vWaveHeight;
+        varying float vFoam;
+        varying vec3 vWorldPos;
+        ` + shader.vertexShader;
+
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <beginnormal_vertex>',
+        `
+        #include <beginnormal_vertex>
+        vec4 worldBase = modelMatrix * vec4(position, 1.0);
+        float wH = 0.0;
+        float dX = 0.0;
+        float dZ = 0.0;
+        float wFoam = 0.0;
+        for (int i = 0; i < 4; i++) {
+          vec4 wp = uWaveParams[i];
+          vec2 wd = uWaveDirs[i];
+          float k = 6.2831853 / wp.y;
+          float c = sqrt(9.81 / k) * wp.w;
+          float phase = k * (wd.x * worldBase.x + wd.y * worldBase.z) - c * k * uTime;
+          float sP = sin(phase);
+          float cP = cos(phase);
+          float sharp = 1.0 + wp.z * 0.35 * cP;
+          wH += wp.x * sP * sharp;
+          float deriv = wp.x * k * (cP + wp.z * 0.35 * (cP * cP - sP * sP));
+          dX += deriv * wd.x;
+          dZ += deriv * wd.y;
+          if (sP > 0.35) {
+            wFoam += (sP - 0.35) * wp.z * 1.15;
+          }
+        }
+        objectNormal = normalize(vec3(-dX, 1.0, -dZ));
+        vWaveHeight = wH;
+        vFoam = clamp(wFoam, 0.0, 1.0);
+        `
+      );
+
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `
+        #include <begin_vertex>
+        transformed.y += wH;
+        vWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        `
+      );
+
+      shader.fragmentShader =
+        `
+        uniform vec3 uDeepColor;
+        uniform vec3 uShallowColor;
+        uniform vec3 uFoamColor;
+        varying float vWaveHeight;
+        varying float vFoam;
+        varying vec3 vWorldPos;
+        ` + shader.fragmentShader;
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        `
+        #include <color_fragment>
+        float crestMix = smoothstep(-0.6, 1.2, vWaveHeight);
+        vec3 waterCol = mix(uDeepColor, uShallowColor, crestMix * 0.85);
+        // Subtle fine procedural surface shimmer
+        float ripple = sin(vWorldPos.x * 0.55 + vWorldPos.z * 0.42) * cos(vWorldPos.x * 0.31 - vWorldPos.z * 0.67);
+        waterCol += uShallowColor * ripple * 0.05;
+        float foamMask = smoothstep(0.32, 0.92, vFoam + ripple * 0.08);
+        diffuseColor.rgb = mix(waterCol, uFoamColor, foamMask * 0.78);
+        `
+      );
+    };
+
+    this.oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
+    this.oceanMesh.receiveShadow = true;
+    this.scene.add(this.oceanMesh);
+  }
+
+  private buildTrackEnvironment(): void {
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+
+    // 1. Start / Finish Floating Arch Gate
+    const start = this.trackGeom.startPos;
+    const archGroup = new THREE.Group();
+    archGroup.position.set(start.x, 0, start.z);
+    archGroup.rotation.y = start.yaw;
+
+    const pontoonMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.42, metalness: 0.1 });
+    const trussMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.35, metalness: 0.75 });
+    const halfGate = this.track.courseWidth * 0.44;
+
+    const pontoonGeo = new THREE.BoxGeometry(2.6, 1.1, 6.2);
+    const pillarGeo = new THREE.CylinderGeometry(0.42, 0.52, 11.5, 10);
+
+    for (const side of [-1, 1]) {
+      const pMesh = new THREE.Mesh(pontoonGeo, pontoonMat);
+      pMesh.position.set(side * halfGate, 0.35, 0);
+      pMesh.castShadow = true;
+      archGroup.add(pMesh);
+
+      const colMesh = new THREE.Mesh(pillarGeo, trussMat);
+      colMesh.position.set(side * halfGate, 6.1, 0);
+      colMesh.castShadow = true;
+      archGroup.add(colMesh);
+    }
+
+    // Banner canvas texture
+    const bannerCanvas = document.createElement('canvas');
+    bannerCanvas.width = 1024;
+    bannerCanvas.height = 160;
+    const bCtx = bannerCanvas.getContext('2d')!;
+    bCtx.fillStyle = '#09131c';
+    bCtx.fillRect(0, 0, 1024, 160);
+    // Checkered borders
+    for (let x = 0; x < 1024; x += 32) {
+      bCtx.fillStyle = (x / 32) % 2 === 0 ? '#f8fafc' : '#0f172a';
+      bCtx.fillRect(x, 0, 32, 22);
+      bCtx.fillRect(x, 138, 32, 22);
+    }
+    bCtx.fillStyle = '#f59e0b';
+    bCtx.font = 'bold 64px "Oxanium", sans-serif';
+    bCtx.textAlign = 'center';
+    bCtx.textBaseline = 'middle';
+    bCtx.fillText(`CRESTLINE GP  ·  ${this.track.name.toUpperCase()}`, 512, 82);
+
+    const bannerTex = new THREE.CanvasTexture(bannerCanvas);
+    bannerTex.colorSpace = THREE.SRGBColorSpace;
+    bannerTex.anisotropy = Math.max(1, maxAniso);
+
+    const bannerGeo = new THREE.BoxGeometry(halfGate * 2 + 1.2, 2.6, 0.8);
+    const bannerMat = new THREE.MeshStandardMaterial({ map: bannerTex, roughness: 0.38, metalness: 0.1 });
+    const bannerMesh = new THREE.Mesh(bannerGeo, bannerMat);
+    bannerMesh.position.set(0, 11.2, 0);
+    bannerMesh.castShadow = true;
+    archGroup.add(bannerMesh);
+
+    this.scene.add(archGroup);
+
+    // 2. Floating Course Boundary Guide Markers (subtle floating rope buoys along outer edges)
+    const guideGeo = new THREE.SphereGeometry(0.55, 8, 8);
+    const guideMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.45 });
+    const guideCount = this.trackGeom.samples.length * 2;
+    const guideInstanced = new THREE.InstancedMesh(guideGeo, guideMat, guideCount);
+    guideInstanced.frustumCulled = false;
+    let gIdx = 0;
+    for (let i = 0; i < this.trackGeom.samples.length; i++) {
+      if (i % 3 !== 0) continue;
+      const s = this.trackGeom.samples[i];
+      const rightX = -s.dz;
+      const rightZ = s.dx;
+      for (const side of [-1, 1]) {
+        const gx = s.x + rightX * side * (this.track.courseWidth * 0.65);
+        const gz = s.z + rightZ * side * (this.track.courseWidth * 0.65);
+        _dummy.position.set(gx, 0.2, gz);
+        _dummy.rotation.set(0, 0, 0);
+        _dummy.scale.set(1, 0.7, 1);
+        _dummy.updateMatrix();
+        guideInstanced.setMatrixAt(gIdx++, _dummy.matrix);
+      }
+    }
+    guideInstanced.count = gIdx;
+    guideInstanced.instanceMatrix.needsUpdate = true;
+    this.scene.add(guideInstanced);
+
+    // 3. Red & Yellow Wave Race Slalom Buoys (Composite 4-part models)
+    const redMat = new THREE.MeshPhysicalMaterial({ color: 0xef4444, roughness: 0.24, clearcoat: 0.7 });
+    const yellowMat = new THREE.MeshPhysicalMaterial({ color: 0xfacc15, roughness: 0.24, clearcoat: 0.7 });
+    const stripeWhite = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 });
+    const darkBaseMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.75 });
+
+    const coneGeo = new THREE.CylinderGeometry(0.28, 1.05, 2.5, 12);
+    const floatRingGeo = new THREE.TorusGeometry(1.02, 0.22, 8, 16);
+    floatRingGeo.rotateX(Math.PI / 2);
+    const bandGeo = new THREE.CylinderGeometry(0.64, 0.82, 0.45, 12);
+    const beaconGeo = new THREE.SphereGeometry(0.32, 10, 10);
+
+    // Floating directional chevron above active buoy
+    const arrowShape = new THREE.Shape();
+    arrowShape.moveTo(0, 0.85);
+    arrowShape.lineTo(1.2, 0);
+    arrowShape.lineTo(0, -0.85);
+    arrowShape.lineTo(0, -0.35);
+    arrowShape.lineTo(-0.95, -0.35);
+    arrowShape.lineTo(-0.95, 0.35);
+    arrowShape.lineTo(0, 0.35);
+    arrowShape.closePath();
+    const arrowGeo = new THREE.ExtrudeGeometry(arrowShape, {
+      depth: 0.2,
+      bevelEnabled: true,
+      bevelSize: 0.05,
+      bevelThickness: 0.05,
+    });
+    arrowGeo.center();
+
+    this.buoys = this.trackGeom.buoys.map((b) => {
+      const group = new THREE.Group();
+      const bodyMat = b.side === 'right' ? redMat : yellowMat;
+
+      const ring = new THREE.Mesh(floatRingGeo, darkBaseMat);
+      ring.position.y = 0.05;
+      group.add(ring);
+
+      const cone = new THREE.Mesh(coneGeo, bodyMat);
+      cone.position.y = 1.25;
+      cone.castShadow = true;
+      group.add(cone);
+
+      const band = new THREE.Mesh(bandGeo, stripeWhite);
+      band.position.y = 1.35;
+      group.add(band);
+
+      const beaconMat = new THREE.MeshStandardMaterial({
+        color: b.side === 'right' ? 0xff6b6b : 0xfef08a,
+        emissive: b.side === 'right' ? 0xef4444 : 0xeab308,
+        emissiveIntensity: 0.7,
+        roughness: 0.2,
+      });
+      const beaconMesh = new THREE.Mesh(beaconGeo, beaconMat);
+      beaconMesh.position.y = 2.7;
+      group.add(beaconMesh);
+
+      const arrowGroup = new THREE.Group();
+      arrowGroup.position.set(0, 5.2, 0);
+      const arrowMat = new THREE.MeshStandardMaterial({
+        color: b.side === 'right' ? 0xef4444 : 0xfacc15,
+        emissive: b.side === 'right' ? 0xdc2626 : 0xca8a04,
+        emissiveIntensity: 0.9,
+        roughness: 0.25,
+      });
+      const arrowMesh = new THREE.Mesh(arrowGeo, arrowMat);
+      // Orient chevron horizontally pointing toward pass side (+right for red, -right for yellow)
+      const yaw = Math.atan2(b.dirX, b.dirZ);
+      arrowGroup.rotation.y = yaw + (b.side === 'right' ? Math.PI : 0);
+      arrowGroup.add(arrowMesh);
+      arrowGroup.visible = false;
+      group.add(arrowGroup);
+
+      group.position.set(b.x, 0, b.z);
+      this.scene.add(group);
+
+      return {
+        group,
+        beaconMesh,
+        arrowGroup,
+        side: b.side,
+        x: b.x,
+        z: b.z,
+        dirX: b.dirX,
+        dirZ: b.dirZ,
+      };
+    });
+
+    // 4. Floating Wave Jump Ramps
+    const rampDeckMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.45, metalness: 0.15 });
+    const rampTrimMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7 });
+
+    this.rampMeshes = this.trackGeom.ramps.map((r) => {
+      const rampGroup = new THREE.Group();
+      // Wedge shape extruded along width
+      const wedge = new THREE.Shape();
+      wedge.moveTo(-r.length * 0.5, 0);
+      wedge.lineTo(r.length * 0.5, 0);
+      wedge.lineTo(r.length * 0.5, r.height);
+      wedge.closePath();
+
+      const wedgeGeo = new THREE.ExtrudeGeometry(wedge, { depth: r.width, bevelEnabled: false });
+      wedgeGeo.translate(0, 0, -r.width * 0.5);
+      wedgeGeo.rotateY(-Math.PI / 2); // Align +Z with ramp climb direction
+
+      const wedgeMesh = new THREE.Mesh(wedgeGeo, rampDeckMat);
+      wedgeMesh.castShadow = true;
+      wedgeMesh.receiveShadow = true;
+      rampGroup.add(wedgeMesh);
+
+      // Side pontoon rails
+      const railGeo = new THREE.BoxGeometry(0.6, 0.7, r.length);
+      const lRail = new THREE.Mesh(railGeo, rampTrimMat);
+      lRail.position.set(-r.width * 0.52, 0.1, 0);
+      const rRail = new THREE.Mesh(railGeo, rampTrimMat);
+      rRail.position.set(r.width * 0.52, 0.1, 0);
+      rampGroup.add(lRail, rRail);
+
+      rampGroup.position.set(r.x, 0, r.z);
+      rampGroup.rotation.y = r.yaw;
+      this.scene.add(rampGroup);
+      return { mesh: rampGroup, x: r.x, z: r.z, yaw: r.yaw };
+    });
+
+    // 5. Track-Specific Natural Coastal Scenery (No floating rectangular walls!)
+    this.buildSceneryProps();
+
+    // 6. Animated Jumping Dolphins on Dolphin Cove!
+    if (this.track.hasDolphins) {
+      this.buildDolphins();
+    }
+  }
+
+  private buildSceneryProps(): void {
+    const sandMat = new THREE.MeshStandardMaterial({ color: 0xe6cf9e, roughness: 0.88 });
+    const grassMat = new THREE.MeshStandardMaterial({ color: 0x2d7a47, roughness: 0.82 });
+    const rockMat = new THREE.MeshStandardMaterial({ color: 0x3a4652, roughness: 0.9 });
+    const snowMat = new THREE.MeshStandardMaterial({ color: 0xeaf4fc, roughness: 0.65 });
+    const iceMat = new THREE.MeshPhysicalMaterial({
+      color: 0xa5e4ff,
+      roughness: 0.18,
+      metalness: 0.05,
+      clearcoat: 0.8,
+    });
+    const concreteMat = new THREE.MeshStandardMaterial({ color: 0x7b8691, roughness: 0.86 });
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b4f35, roughness: 0.88 });
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x7c5938, roughness: 0.9 });
+    const palmMat = new THREE.MeshStandardMaterial({ color: 0x228b3b, roughness: 0.7, side: THREE.DoubleSide });
+    const lighthouseWhite = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 });
+    const lighthouseRed = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.42 });
+
+    for (const prop of this.track.scenery) {
+      const group = new THREE.Group();
+      group.position.set(prop.x, -1.5, prop.z);
+      group.rotation.y = prop.rotation;
+
+      if (prop.kind === 'island') {
+        // Sandy base shoal + lush green volcanic mound + palm trees
+        const base = new THREE.Mesh(new THREE.CylinderGeometry(24 * prop.scale, 34 * prop.scale, 5, 14), sandMat);
+        base.position.y = 2.0;
+        group.add(base);
+
+        const peak = new THREE.Mesh(new THREE.ConeGeometry(22 * prop.scale, prop.height, 11), grassMat);
+        peak.position.y = prop.height * 0.5 + 3.2;
+        group.add(peak);
+
+        // 4 palm trees around island crown
+        for (let p = 0; p < 4; p++) {
+          const ang = p * 1.57 + prop.rotation;
+          const dist = 12 * prop.scale;
+          const palm = new THREE.Group();
+          palm.position.set(Math.cos(ang) * dist, 4.2, Math.sin(ang) * dist);
+          const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.52, 10, 6), trunkMat);
+          trunk.position.y = 5;
+          trunk.rotation.z = 0.16;
+          palm.add(trunk);
+
+          for (let f = 0; f < 5; f++) {
+            const frond = new THREE.Mesh(new THREE.ConeGeometry(0.95, 5.2, 4), palmMat);
+            frond.position.set(0.7, 9.8, 0);
+            frond.rotation.y = (f / 5) * Math.PI * 2;
+            frond.rotation.z = 1.15;
+            palm.add(frond);
+          }
+          group.add(palm);
+        }
+      } else if (prop.kind === 'iceberg') {
+        const mainBerg = new THREE.Mesh(new THREE.DodecahedronGeometry(16 * prop.scale, 1), iceMat);
+        mainBerg.scale.set(1.2, prop.height / 20, 0.9);
+        mainBerg.position.y = prop.height * 0.35;
+        group.add(mainBerg);
+
+        const spire = new THREE.Mesh(new THREE.ConeGeometry(9 * prop.scale, prop.height * 1.15, 6), snowMat);
+        spire.position.set(6 * prop.scale, prop.height * 0.5, -3 * prop.scale);
+        group.add(spire);
+      } else if (prop.kind === 'cliff' || prop.kind === 'seastack') {
+        const crag = new THREE.Mesh(new THREE.ConeGeometry(22 * prop.scale, prop.height, 7), rockMat);
+        crag.position.y = prop.height * 0.45;
+        group.add(crag);
+
+        const shoulder = new THREE.Mesh(new THREE.DodecahedronGeometry(14 * prop.scale, 0), rockMat);
+        shoulder.position.set(12 * prop.scale, prop.height * 0.25, 6 * prop.scale);
+        group.add(shoulder);
+
+        if (this.track.id === 'glacier-bay') {
+          const cap = new THREE.Mesh(new THREE.ConeGeometry(13 * prop.scale, prop.height * 0.45, 7), snowMat);
+          cap.position.y = prop.height * 0.72;
+          group.add(cap);
+        }
+      } else if (prop.kind === 'breakwater') {
+        const wall = new THREE.Mesh(new THREE.BoxGeometry(11 * prop.scale, prop.height, 95 * prop.scale), concreteMat);
+        wall.position.y = prop.height * 0.42;
+        group.add(wall);
+
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(12.2 * prop.scale, 1.2, 96 * prop.scale), rockMat);
+        cap.position.y = prop.height * 0.85;
+        group.add(cap);
+      } else if (prop.kind === 'pier') {
+        const deck = new THREE.Mesh(new THREE.BoxGeometry(12 * prop.scale, 0.9, 44 * prop.scale), woodMat);
+        deck.position.y = prop.height;
+        group.add(deck);
+        for (let z = -18; z <= 18; z += 9) {
+          for (const x of [-4.5, 4.5]) {
+            const piling = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.65, prop.height + 4, 8), woodMat);
+            piling.position.set(x * prop.scale, prop.height * 0.45, z * prop.scale);
+            group.add(piling);
+          }
+        }
+      } else if (prop.kind === 'lighthouse') {
+        const base = new THREE.Mesh(new THREE.CylinderGeometry(7, 9, 5, 10), rockMat);
+        base.position.y = 2.5;
+        group.add(base);
+
+        const tower1 = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.8, prop.height * 0.5, 12), lighthouseWhite);
+        tower1.position.y = 5 + prop.height * 0.25;
+        group.add(tower1);
+
+        const tower2 = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 2.6, prop.height * 0.35, 12), lighthouseRed);
+        tower2.position.y = 5 + prop.height * 0.67;
+        group.add(tower2);
+
+        const lantern = new THREE.Mesh(
+          new THREE.CylinderGeometry(1.8, 1.8, 2.8, 10),
+          new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xfbbf24, emissiveIntensity: 1.6 })
+        );
+        lantern.position.y = 5 + prop.height * 0.9;
+        group.add(lantern);
+
+        const roof = new THREE.Mesh(new THREE.ConeGeometry(2.4, 2.5, 10), lighthouseRed);
+        roof.position.y = 5 + prop.height * 0.9 + 2.5;
+        group.add(roof);
+      }
+
+      this.scene.add(group);
+    }
+  }
+
+  private buildDolphins(): void {
+    const dolphinMat = new THREE.MeshPhysicalMaterial({
+      color: 0x4b7899,
+      roughness: 0.22,
+      metalness: 0.08,
+      clearcoat: 0.85,
+    });
+    const bellyMat = new THREE.MeshStandardMaterial({ color: 0xcbe2f0, roughness: 0.3 });
+
+    const spots = [
+      { x: 45, z: -95, r: 22, phase: 0, speed: 0.72 },
+      { x: 185, z: -155, r: 28, phase: 2.1, speed: 0.65 },
+      { x: 165, z: 35, r: 24, phase: 4.3, speed: 0.78 },
+    ];
+
+    this.dolphins = spots.map((s) => {
+      const group = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.42, 1.8, 6, 12), dolphinMat);
+      body.rotation.x = Math.PI / 2;
+      group.add(body);
+
+      const belly = new THREE.Mesh(new THREE.CapsuleGeometry(0.32, 1.4, 5, 8), bellyMat);
+      belly.rotation.x = Math.PI / 2;
+      belly.position.y = -0.14;
+      group.add(belly);
+
+      const snout = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.75, 8), dolphinMat);
+      snout.rotation.x = Math.PI / 2;
+      snout.position.z = 1.35;
+      group.add(snout);
+
+      const dorsal = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.65, 4), dolphinMat);
+      dorsal.position.set(0, 0.5, -0.1);
+      dorsal.rotation.x = -0.35;
+      group.add(dorsal);
+
+      const fluke = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.08, 0.45), dolphinMat);
+      fluke.position.set(0, 0, -1.25);
+      group.add(fluke);
+
+      this.scene.add(group);
+      return {
+        group,
+        centerX: s.x,
+        centerZ: s.z,
+        radius: s.r,
+        phaseOffset: s.phase,
+        speed: s.speed,
+      };
+    });
+  }
+
+  private buildParticles(): void {
+    const poolSize = 260;
+    const geo = new THREE.SphereGeometry(0.26, 6, 6);
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xeefaff,
+      roughness: 0.55,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.72,
+    });
+    this.particleMesh = new THREE.InstancedMesh(geo, mat, poolSize);
+    this.particleMesh.frustumCulled = false;
+
+    for (let i = 0; i < poolSize; i++) {
+      this.particles.push({
+        active: false,
+        x: 0,
+        y: -50,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        age: 0,
+        maxAge: 1,
+        scale: 0,
+        isWake: false,
+      });
+      _dummy.position.set(0, -50, 0);
+      _dummy.scale.setScalar(0.001);
+      _dummy.updateMatrix();
+      this.particleMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    this.particleMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.particleMesh);
+  }
+
+  private emitSpray(x: number, y: number, z: number, vx: number, vy: number, vz: number, scale: number, maxAge: number, isWake: boolean): void {
+    const p = this.particles[this.particleCursor];
+    this.particleCursor = (this.particleCursor + 1) % this.particles.length;
+    p.active = true;
+    p.x = x;
+    p.y = y;
+    p.z = z;
+    p.vx = vx;
+    p.vy = vy;
+    p.vz = vz;
+    p.age = 0;
+    p.maxAge = maxAge;
+    p.scale = scale;
+    p.isWake = isWake;
+  }
+
+  private spawnRacers(): void {
+    const start = this.trackGeom.startPos;
+    const fwdX = Math.sin(start.yaw);
+    const fwdZ = Math.cos(start.yaw);
+    const rightX = Math.cos(start.yaw);
+    const rightZ = -Math.sin(start.yaw);
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+
+    // Place local craft on front-center-left of starting grid
+    const localOffset = this.options.mode === 'time_trial' ? 0 : -4.8;
+    const lx = start.x + rightX * localOffset - fwdX * 5.5;
+    const lz = start.z + rightZ * localOffset - fwdZ * 5.5;
+    const lw = sampleGerstnerWater(lx, lz, this.waveClock, this.track.waves);
+
+    this.localState = createInitialCraftState({
+      id: this.options.localPlayerId,
+      racerName: this.options.localRacerName,
+      isLocal: true,
+      isBot: false,
+      craft: this.options.localCraft,
+      x: lx,
+      z: lz,
+      yaw: start.yaw,
+      waveHeight: lw.height,
+    });
+    this.localRig = buildWatercraftRig(this.options.localCraft, maxAniso, false);
+    this.scene.add(this.localRig.root);
+    this.syncRigToState(this.localRig, this.localState);
+
+    // Spawn Ghost watercraft in Time Trial if a previous personal record ghost exists
+    if (this.options.mode === 'time_trial' && this.ghostSamples.length > 2) {
+      this.ghostRig = buildWatercraftRig(this.options.localCraft, maxAniso, true);
+      this.scene.add(this.ghostRig.root);
+    }
+
+    // Spawn AI Rivals in Championship Race, Tournament, or Multiplayer rooms with AI fill enabled
+    if (this.options.mode !== 'time_trial' && this.options.fillBots) {
+      const gridOffsets = [4.8, -10.2, 10.2];
+      BOT_PROFILES.forEach((bot, idx) => {
+        const lat = gridOffsets[idx];
+        const back = idx === 0 ? 5.5 : 10.5;
+        const bx = start.x + rightX * lat - fwdX * back;
+        const bz = start.z + rightZ * lat - fwdZ * back;
+        const bw = sampleGerstnerWater(bx, bz, this.waveClock, this.track.waves);
+
+        const botCraft: WatercraftConfig = {
+          hullId: bot.hull,
+          primaryColor: bot.primary,
+          accentColor: bot.accent,
+          trimColor: bot.trim,
+          decalStyle: idx % 2 === 0 ? 'stripe' : 'wave',
+          numberPlate: bot.number,
+          engineTune: 4,
+          handlingTune: 3,
+          stabilityTune: 3,
+        };
+        const bState = createInitialCraftState({
+          id: `bot-${idx}`,
+          racerName: bot.name,
+          isLocal: false,
+          isBot: true,
+          craft: botCraft,
+          x: bx,
+          z: bz,
+          yaw: start.yaw,
+          waveHeight: bw.height,
+          botSkill: bot.skill,
+          botLaneBias: bot.lane,
+        });
+        this.botStates.push(bState);
+        const rig = buildWatercraftRig(botCraft, maxAniso, false);
+        this.botRigs.set(bState.id, rig);
+        this.scene.add(rig.root);
+        this.syncRigToState(rig, bState);
+        this.prevBotBuoyDots.set(bState.id, -1);
+      });
+    }
+  }
+
+  public updateRemoteRacers(packets: RemoteRacerPacket[]): void {
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const seen = new Set<string>();
+
+    for (const pkt of packets) {
+      if (pkt.id === this.options.localPlayerId) continue;
+      seen.add(pkt.id);
+
+      const existing = this.remoteRacers.get(pkt.id);
+      if (!existing) {
+        const rig = buildWatercraftRig(pkt.craft, maxAniso, false);
+        this.scene.add(rig.root);
+        const rv: RemoteVisual = {
+          id: pkt.id,
+          racerName: pkt.racerName,
+          craft: pkt.craft,
+          rig,
+          x: pkt.x,
+          y: pkt.y,
+          z: pkt.z,
+          yaw: pkt.yaw,
+          pitch: pkt.pitch,
+          roll: pkt.roll,
+          targetX: pkt.x,
+          targetY: pkt.y,
+          targetZ: pkt.z,
+          targetYaw: pkt.yaw,
+          targetPitch: pkt.pitch,
+          targetRoll: pkt.roll,
+          speed: pkt.speed,
+          lap: pkt.lap,
+          progress: pkt.progress,
+          turboLevel: pkt.turboLevel,
+          finished: pkt.finished,
+          finishTimeMs: pkt.finishTimeMs,
+          bestLapMs: pkt.bestLapMs,
+        };
+        this.remoteRacers.set(pkt.id, rv);
+      } else {
+        existing.targetX = pkt.x;
+        existing.targetY = pkt.y;
+        existing.targetZ = pkt.z;
+        existing.targetYaw = pkt.yaw;
+        existing.targetPitch = pkt.pitch;
+        existing.targetRoll = pkt.roll;
+        existing.speed = pkt.speed;
+        existing.lap = pkt.lap;
+        existing.progress = pkt.progress;
+        existing.turboLevel = pkt.turboLevel;
+        existing.finished = pkt.finished;
+        existing.finishTimeMs = pkt.finishTimeMs;
+        existing.bestLapMs = pkt.bestLapMs;
+      }
+    }
+
+    // Remove disconnected remote racers
+    for (const [id, rv] of this.remoteRacers.entries()) {
+      if (!seen.has(id)) {
+        this.scene.remove(rv.rig.root);
+        rv.rig.dispose();
+        this.remoteRacers.delete(id);
+      }
+    }
+  }
+
+  public setTouchControl(partial: Partial<typeof this.touchInput>): void {
+    this.audio.unlock();
+    Object.assign(this.touchInput, partial);
+  }
+
+  public cycleCamera(): void {
+    const order: ('chase' | 'action' | 'cockpit')[] = ['chase', 'action', 'cockpit'];
+    this.cameraMode = order[(order.indexOf(this.cameraMode) + 1) % order.length];
+  }
+
+  public toggleMute(): boolean {
+    const next = !this.audio.isMuted();
+    this.audio.setMuted(next);
+    return next;
+  }
+
+  public setPaused(paused: boolean): void {
+    this.paused = paused;
+  }
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    this.audio.unlock();
+    const code = e.code;
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(code)) {
+      e.preventDefault();
+    }
+    this.keys.add(code);
+    if (code === 'KeyC') {
+      this.cycleCamera();
+    } else if (code === 'KeyM') {
+      this.toggleMute();
+    }
+  };
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    this.keys.delete(e.code);
+  };
+
+  private onResize = (): void => {
+    if (this.disposed) return;
+    const w = this.options.container.clientWidth || window.innerWidth;
+    const h = this.options.container.clientHeight || window.innerHeight;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  };
+
+  private onContextLost = (e: Event): void => {
+    e.preventDefault();
+  };
+
+  private readLocalInput(): CraftInput {
+    const fwd = this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : this.touchInput.throttle;
+    const brk = this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : this.touchInput.brake;
+    const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0;
+    const right = this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0;
+    const steer = left || right ? right - left : this.touchInput.steer;
+
+    // Shift = tuck forward to cut chop; Q = lean back to launch wave crests
+    let pitchTrim = 0;
+    if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) pitchTrim = -1;
+    if (this.keys.has('KeyQ')) pitchTrim = 1;
+
+    const space = this.keys.has('Space') || this.keys.has('KeyE');
+    return {
+      throttle: fwd,
+      brake: brk,
+      steer,
+      pitchTrim,
+      boost: space || this.touchInput.boost,
+      trick: space || this.touchInput.trick,
+    };
+  }
+
+  private evaluateBuoyAndLap(state: CraftPhysicsState, isLocal: boolean): void {
+    if (state.finished) return;
+
+    const proj = projectOntoTrack(state.x, state.z, this.trackGeom);
+
+    // Keep racers gently inside natural coastal corridor (bounce back softly if straying far)
+    const maxLat = this.track.courseWidth * 1.18;
+    if (Math.abs(proj.lateral) > maxLat) {
+      const rightX = -proj.dirZ;
+      const rightZ = proj.dirX;
+      const sign = Math.sign(proj.lateral);
+      state.x = proj.nearestX + rightX * sign * maxLat;
+      state.z = proj.nearestZ + rightZ * sign * maxLat;
+      state.vx *= 0.78;
+      state.vz *= 0.78;
+    }
+
+    // Check Buoy Slalom Gate crossing
+    if (state.nextBuoyIndex < this.trackGeom.buoys.length) {
+      const buoy = this.trackGeom.buoys[state.nextBuoyIndex];
+      const dx = state.x - buoy.x;
+      const dz = state.z - buoy.z;
+      const forwardDot = dx * buoy.dirX + dz * buoy.dirZ;
+      const rightX = -buoy.dirZ;
+      const rightZ = buoy.dirX;
+      const lateralDot = dx * rightX + dz * rightZ;
+
+      const prevDot = isLocal
+        ? this.prevLocalBuoyDot
+        : (this.prevBotBuoyDots.get(state.id) ?? -1);
+
+      // Crossed the buoy plane within racing corridor
+      if (prevDot < 0 && forwardDot >= 0 && Math.abs(lateralDot) < this.track.courseWidth * 1.15) {
+        const passedCorrect =
+          (buoy.side === 'right' && lateralDot >= -1.2) ||
+          (buoy.side === 'left' && lateralDot <= 1.2);
+
+        if (passedCorrect) {
+          state.buoysCleared += 1;
+          state.turboLevel = Math.min(5, state.turboLevel + 1);
+          state.consecutiveMisses = 0;
+          if (isLocal) {
+            this.audio.playBuoyPass(state.turboLevel);
+            this.buoyBanner = {
+              text: state.turboLevel === 5 ? 'MAX TURBO!' : `BUOY CLEAR · POWER ${state.turboLevel}/5`,
+              kind: 'hit',
+            };
+            this.buoyBannerTimer = 1.25;
+            // Brief emerald flash on buoy beacon
+            const bVis = this.buoys[state.nextBuoyIndex];
+            if (bVis) {
+              const mat = bVis.beaconMesh.material as THREE.MeshStandardMaterial;
+              mat.emissive.setHex(0x10b981);
+              mat.emissiveIntensity = 2.0;
+            }
+          }
+        } else {
+          state.turboLevel = 0;
+          state.consecutiveMisses += 1;
+          if (isLocal) {
+            this.audio.playBuoyMiss();
+            this.buoyBanner = { text: 'BUOY MISSED · TURBO RESET', kind: 'miss' };
+            this.buoyBannerTimer = 1.45;
+          }
+        }
+        state.nextBuoyIndex += 1;
+        if (isLocal) this.prevLocalBuoyDot = -1;
+        else this.prevBotBuoyDots.set(state.id, -1);
+      } else {
+        if (isLocal) this.prevLocalBuoyDot = forwardDot;
+        else this.prevBotBuoyDots.set(state.id, forwardDot);
+      }
+    }
+
+    // Lap completion check: crossed start/finish spline wrap from > 0.82 to < 0.18 after clearing at least 60% of buoys
+    const crossedFinish =
+      state.lastProgressT > 0.8 &&
+      proj.t < 0.22 &&
+      state.nextBuoyIndex >= Math.floor(this.trackGeom.buoys.length * 0.55);
+
+    if (crossedFinish) {
+      const lapTime = this.raceElapsedMs - state.lapStartTimeMs;
+      if (lapTime > 5000 && (state.bestLapMs === 0 || lapTime < state.bestLapMs)) {
+        state.bestLapMs = lapTime;
+      }
+      state.lapStartTimeMs = this.raceElapsedMs;
+
+      if (state.lap >= this.totalLaps) {
+        state.finished = true;
+        state.finishTimeMs = this.raceElapsedMs;
+        state.totalProgress = this.totalLaps + 1;
+        if (isLocal) {
+          this.phase = 'finished';
+          this.audio.playLapFanfare(true);
+          this.buoyBanner = { text: 'FINISH!', kind: 'lap' };
+          this.buoyBannerTimer = 3.0;
+          this.emitFinish();
+        }
+      } else {
+        state.lap += 1;
+        state.nextBuoyIndex = 0;
+        if (isLocal) {
+          this.prevLocalBuoyDot = -1;
+          this.audio.playLapFanfare(false);
+          this.buoyBanner = {
+            text: state.lap === this.totalLaps ? 'FINAL LAP!' : `LAP ${state.lap} / ${this.totalLaps}`,
+            kind: 'lap',
+          };
+          this.buoyBannerTimer = 2.0;
+          // Restore buoy beacon colors for new lap
+          this.buoys.forEach((b) => {
+            const mat = b.beaconMesh.material as THREE.MeshStandardMaterial;
+            mat.emissive.setHex(b.side === 'right' ? 0xef4444 : 0xeab308);
+            mat.emissiveIntensity = 0.7;
+          });
+        } else {
+          this.prevBotBuoyDots.set(state.id, -1);
+        }
+      }
+    }
+
+    state.lastProgressT = proj.t;
+    if (!state.finished) {
+      // Combine lap + buoy checkpoint progression so spline wrap never glitches ranking
+      const buoyFrac = state.nextBuoyIndex / this.trackGeom.buoys.length;
+      state.totalProgress = (state.lap - 1) + Math.max(proj.t * 0.95, buoyFrac * 0.9);
+    }
+  }
+
+  private syncRigToState(rig: WatercraftRig, st: CraftPhysicsState): void {
+    rig.root.position.set(st.x, st.y, st.z);
+    rig.root.rotation.order = 'YXZ';
+    rig.root.rotation.set(
+      st.pitch + (st.trickActive && st.trickType === 'flip' ? -st.trickAngle : 0),
+      st.yaw,
+      st.roll + (st.trickActive && st.trickType === 'barrel' ? st.trickAngle : 0)
+    );
+    rig.handlebarPivot.rotation.y = -st.steerVisual * 0.42;
+    rig.nozzlePivot.rotation.y = st.steerVisual * 0.35;
+    rig.riderGroup.rotation.z = st.riderLean;
+    rig.riderGroup.position.y = st.inWater ? 0.72 : 0.84;
+
+    const glowMat = rig.boostGlow.material as THREE.MeshBasicMaterial;
+    glowMat.opacity = st.boostTimer > 0 ? 0.85 : Math.max(0, (st.throttleVisual - 0.5) * 0.3);
+    const scalePulse = st.boostTimer > 0 ? 1.35 + Math.sin(this.waveClock * 26) * 0.2 : 0.7;
+    rig.boostGlow.scale.set(1, 1, scalePulse);
+  }
+
+  private emitWakeAndSpray(st: CraftPhysicsState, dt: number): void {
+    const fwdX = Math.sin(st.yaw);
+    const fwdZ = Math.cos(st.yaw);
+    const rightX = Math.cos(st.yaw);
+    const rightZ = -Math.sin(st.yaw);
+
+    if (st.inWater && st.speed > 5) {
+      // Rooster tail jet spray behind stern nozzle
+      if (Math.random() < Math.min(0.95, dt * 45)) {
+        const speedFrac = st.speed / 36;
+        this.emitSpray(
+          st.x - fwdX * 1.85 + (Math.random() - 0.5) * 0.35,
+          st.y + 0.12,
+          st.z - fwdZ * 1.85 + (Math.random() - 0.5) * 0.35,
+          -fwdX * (4 + speedFrac * 6) + (Math.random() - 0.5) * 2.2,
+          1.6 + speedFrac * 3.2 + Math.random() * 1.4,
+          -fwdZ * (4 + speedFrac * 6) + (Math.random() - 0.5) * 2.2,
+          0.55 + speedFrac * 0.75,
+          0.42 + Math.random() * 0.25,
+          false
+        );
+
+        // Dual V-wake foam ribbon along port & starboard chines
+        for (const side of [-1, 1]) {
+          this.emitSpray(
+            st.x - fwdX * 1.1 + rightX * side * 0.75,
+            st.y - 0.04,
+            st.z - fwdZ * 1.1 + rightZ * side * 0.75,
+            rightX * side * (1.8 + speedFrac * 2.4),
+            0.15,
+            rightZ * side * (1.8 + speedFrac * 2.4),
+            0.9 + speedFrac * 0.85,
+            0.78,
+            true
+          );
+        }
+      }
+    }
+
+    // Heavy splash burst on landing from big air!
+    if (st.splashIntensity > 0.35) {
+      const burstCount = Math.floor(st.splashIntensity * 8);
+      for (let i = 0; i < burstCount; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 2.5 + Math.random() * 5.5;
+        this.emitSpray(
+          st.x + Math.cos(ang) * 0.9,
+          st.y + 0.1,
+          st.z + Math.sin(ang) * 0.9,
+          Math.cos(ang) * spd + st.vx * 0.25,
+          2.6 + Math.random() * 4.2,
+          Math.sin(ang) * spd + st.vz * 0.25,
+          0.85 + Math.random() * 0.7,
+          0.55 + Math.random() * 0.3,
+          false
+        );
+      }
+    }
+  }
+
+  private updateParticles(dt: number): void {
+    for (let i = 0; i < this.particles.length; i++) {
+      const p = this.particles[i];
+      if (!p.active) continue;
+      p.age += dt;
+      if (p.age >= p.maxAge) {
+        p.active = false;
+        _dummy.position.set(0, -50, 0);
+        _dummy.scale.setScalar(0.001);
+        _dummy.updateMatrix();
+        this.particleMesh.setMatrixAt(i, _dummy.matrix);
+        continue;
+      }
+
+      const life = p.age / p.maxAge;
+      if (p.isWake) {
+        p.x += p.vx * dt;
+        p.z += p.vz * dt;
+        const w = sampleGerstnerWater(p.x, p.z, this.waveClock, this.track.waves);
+        p.y = w.height + 0.08;
+        const s = p.scale * (1 + life * 1.4) * (1 - life);
+        _dummy.position.set(p.x, p.y, p.z);
+        _dummy.scale.set(s * 1.5, s * 0.22, s * 1.5);
+      } else {
+        p.vy -= 11.5 * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        const s = p.scale * (1 - life * 0.75);
+        _dummy.position.set(p.x, p.y, p.z);
+        _dummy.scale.setScalar(Math.max(0.01, s));
+      }
+      _dummy.rotation.set(0, 0, 0);
+      _dummy.updateMatrix();
+      this.particleMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    this.particleMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private updateDynamicObjects(dt: number): void {
+    // 1. Snap ocean plane grid around local craft so waves extend infinitely without seam jitter
+    const cellSnap = 960 / 128;
+    const snapX = Math.round(this.localState.x / cellSnap) * cellSnap;
+    const snapZ = Math.round(this.localState.z / cellSnap) * cellSnap;
+    this.oceanMesh.position.set(snapX, 0, snapZ);
+    if (this.oceanUniforms) {
+      this.oceanUniforms.uTime.value = this.waveClock;
+    }
+
+    // 2. Float all slalom buoys on live Gerstner waves & highlight active next buoy arrow
+    const nextIdx = this.localState.nextBuoyIndex;
+    for (let i = 0; i < this.buoys.length; i++) {
+      const b = this.buoys[i];
+      const w = sampleGerstnerWater(b.x, b.z, this.waveClock, this.track.waves);
+      b.group.position.y = w.height - 0.08;
+      b.group.rotation.z = -w.slopeX * 0.55;
+      b.group.rotation.x = w.slopeZ * 0.55;
+
+      const isTarget = i === nextIdx && !this.localState.finished;
+      b.arrowGroup.visible = isTarget;
+      if (isTarget) {
+        b.arrowGroup.position.y = 5.1 + Math.sin(this.waveClock * 5.2) * 0.55;
+      }
+    }
+
+    // 3. Float ramps gently on live waves
+    for (let i = 0; i < this.rampMeshes.length; i++) {
+      const rm = this.rampMeshes[i];
+      const w = sampleGerstnerWater(rm.x, rm.z, this.waveClock, this.track.waves);
+      rm.mesh.position.y = w.height - 0.15;
+    }
+
+    // 4. Animate leaping dolphins in Dolphin Cove
+    for (let i = 0; i < this.dolphins.length; i++) {
+      const d = this.dolphins[i];
+      const angle = this.waveClock * d.speed + d.phaseOffset;
+      const dx = d.centerX + Math.cos(angle) * d.radius;
+      const dz = d.centerZ + Math.sin(angle) * d.radius;
+      const w = sampleGerstnerWater(dx, dz, this.waveClock, this.track.waves);
+      const jumpWave = Math.sin(angle * 2.5);
+      const jumpH = Math.max(-1.6, jumpWave * 4.2);
+      d.group.position.set(dx, w.height + jumpH, dz);
+      d.group.rotation.y = -angle;
+      d.group.rotation.x = -Math.cos(angle * 2.5) * 0.65;
+    }
+
+    // 5. Smoothly interpolate remote multiplayer racers
+    for (const rv of this.remoteRacers.values()) {
+      rv.x = THREE.MathUtils.damp(rv.x, rv.targetX, 12, dt);
+      rv.y = THREE.MathUtils.damp(rv.y, rv.targetY, 12, dt);
+      rv.z = THREE.MathUtils.damp(rv.z, rv.targetZ, 12, dt);
+      // Shortest-angle yaw damp
+      let yawDiff = rv.targetYaw - rv.yaw;
+      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+      rv.yaw += yawDiff * Math.min(1, dt * 12);
+      rv.pitch = THREE.MathUtils.damp(rv.pitch, rv.targetPitch, 10, dt);
+      rv.roll = THREE.MathUtils.damp(rv.roll, rv.targetRoll, 10, dt);
+
+      rv.rig.root.position.set(rv.x, rv.y, rv.z);
+      rv.rig.root.rotation.order = 'YXZ';
+      rv.rig.root.rotation.set(rv.pitch, rv.yaw, rv.roll);
+    }
+
+    // 6. Update Time Trial Ghost replay watercraft
+    if (this.ghostRig && this.ghostSamples.length > 2 && this.phase === 'racing') {
+      const tSec = this.raceElapsedMs / 1000;
+      let idx = 0;
+      while (idx < this.ghostSamples.length - 2 && this.ghostSamples[idx + 1].t < tSec) {
+        idx++;
+      }
+      const a = this.ghostSamples[idx];
+      const b = this.ghostSamples[idx + 1];
+      const span = Math.max(0.001, b.t - a.t);
+      const frac = Math.max(0, Math.min(1, (tSec - a.t) / span));
+      this.ghostRig.root.position.set(
+        THREE.MathUtils.lerp(a.x, b.x, frac),
+        THREE.MathUtils.lerp(a.y, b.y, frac),
+        THREE.MathUtils.lerp(a.z, b.z, frac)
+      );
+      this.ghostRig.root.rotation.order = 'YXZ';
+      this.ghostRig.root.rotation.set(
+        THREE.MathUtils.lerp(a.pitch, b.pitch, frac),
+        THREE.MathUtils.lerp(a.yaw, b.yaw, frac),
+        THREE.MathUtils.lerp(a.roll, b.roll, frac)
+      );
+    }
+  }
+
+  private snapCameraInitial(): void {
+    const st = this.localState;
+    const fwdX = Math.sin(st.yaw);
+    const fwdZ = Math.cos(st.yaw);
+    this.camera.position.set(st.x - fwdX * 8.2, st.y + 3.6, st.z - fwdZ * 8.2);
+    _camCurrentLook.set(st.x + fwdX * 8, st.y + 0.9, st.z + fwdZ * 8);
+    this.camera.lookAt(_camCurrentLook);
+  }
+
+  private updateCamera(dt: number): void {
+    const st = this.localState;
+    const fwdX = Math.sin(st.yaw);
+    const fwdZ = Math.cos(st.yaw);
+
+    if (this.cameraMode === 'cockpit') {
+      _camTargetPos.set(st.x + fwdX * 0.25, st.y + 1.55, st.z + fwdZ * 0.25);
+      _camLookAt.set(st.x + fwdX * 18, st.y + 1.15 - st.pitch * 6, st.z + fwdZ * 18);
+      this.camera.position.lerp(_camTargetPos, 1 - Math.exp(-22 * dt));
+      _camCurrentLook.lerp(_camLookAt, 1 - Math.exp(-18 * dt));
+    } else {
+      const dist = this.cameraMode === 'action' ? 6.2 : 8.4;
+      const height = this.cameraMode === 'action' ? 2.65 : 3.55;
+      _camTargetPos.set(st.x - fwdX * dist, Math.max(st.y + height, 2.2), st.z - fwdZ * dist);
+      _camLookAt.set(st.x + fwdX * 11, st.y + 0.85, st.z + fwdZ * 11);
+
+      const posAlpha = 1 - Math.exp(-7.5 * dt);
+      const lookAlpha = 1 - Math.exp(-10.5 * dt);
+      this.camera.position.lerp(_camTargetPos, posAlpha);
+      _camCurrentLook.lerp(_camLookAt, lookAlpha);
+    }
+
+    this.camera.lookAt(_camCurrentLook);
+
+    // Dynamic speed-reactive FOV widening & subtle banking roll
+    const targetFov = 62 + Math.min(15, (st.speed / 44) * 12) + (st.boostTimer > 0 ? 5.5 : 0);
+    const nextFov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5, dt);
+    if (Math.abs(nextFov - this.camera.fov) > 0.02) {
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+    }
+    this.camera.rotation.z += -st.steerVisual * 0.045;
+  }
+
+  private computeStandings(): RaceFinishEntry[] {
+    const all: {
+      id: string;
+      racerName: string;
+      isLocal: boolean;
+      isBot: boolean;
+      craftHull: HullId;
+      craftColor: string;
+      progress: number;
+      finished: boolean;
+      finishTimeMs: number;
+      bestLapMs: number;
+      buoysCleared: number;
+      stuntsLanded: number;
+    }[] = [
+      {
+        id: this.localState.id,
+        racerName: this.localState.racerName,
+        isLocal: true,
+        isBot: false,
+        craftHull: this.localState.craft.hullId,
+        craftColor: this.localState.craft.primaryColor,
+        progress: this.localState.totalProgress,
+        finished: this.localState.finished,
+        finishTimeMs: this.localState.finishTimeMs,
+        bestLapMs: this.localState.bestLapMs,
+        buoysCleared: this.localState.buoysCleared,
+        stuntsLanded: this.localState.stuntsLanded,
+      },
+    ];
+
+    for (const bot of this.botStates) {
+      all.push({
+        id: bot.id,
+        racerName: bot.racerName,
+        isLocal: false,
+        isBot: true,
+        craftHull: bot.craft.hullId,
+        craftColor: bot.craft.primaryColor,
+        progress: bot.totalProgress,
+        finished: bot.finished,
+        finishTimeMs: bot.finishTimeMs,
+        bestLapMs: bot.bestLapMs,
+        buoysCleared: bot.buoysCleared,
+        stuntsLanded: bot.stuntsLanded,
+      });
+    }
+
+    for (const rv of this.remoteRacers.values()) {
+      all.push({
+        id: rv.id,
+        racerName: rv.racerName,
+        isLocal: false,
+        isBot: false,
+        craftHull: rv.craft.hullId,
+        craftColor: rv.craft.primaryColor,
+        progress: rv.progress,
+        finished: rv.finished,
+        finishTimeMs: rv.finishTimeMs,
+        bestLapMs: rv.bestLapMs,
+        buoysCleared: 0,
+        stuntsLanded: 0,
+      });
+    }
+
+    all.sort((a, b) => {
+      if (a.finished && b.finished) return a.finishTimeMs - b.finishTimeMs;
+      if (a.finished) return -1;
+      if (b.finished) return 1;
+      return b.progress - a.progress;
+    });
+
+    return all.map((entry, idx) => ({
+      id: entry.id,
+      racerName: entry.racerName,
+      isLocal: entry.isLocal,
+      isBot: entry.isBot,
+      craftHull: entry.craftHull,
+      craftColor: entry.craftColor,
+      position: idx + 1,
+      totalTimeMs: entry.finished ? entry.finishTimeMs : this.raceElapsedMs,
+      bestLapMs: entry.bestLapMs,
+      buoysCleared: entry.buoysCleared,
+      stuntsLanded: entry.stuntsLanded,
+      finished: entry.finished,
+    }));
+  }
+
+  private emitFinish(): void {
+    if (this.finishEmitted) return;
+    this.finishEmitted = true;
+    const standings = this.computeStandings();
+    this.options.onFinish(standings, this.recordedGhost);
+  }
+
+  private emitTelemetry(nowMs: number): void {
+    if (nowMs - this.lastTelemetryTs < 65 && this.phase !== 'finished') return;
+    this.lastTelemetryTs = nowMs;
+
+    const standings = this.computeStandings();
+    const localStanding = standings.find((s) => s.isLocal);
+    const st = this.localState;
+
+    const nextBuoy =
+      st.nextBuoyIndex < this.trackGeom.buoys.length
+        ? this.trackGeom.buoys[st.nextBuoyIndex]
+        : null;
+    const nextBuoyDist = nextBuoy ? Math.hypot(nextBuoy.x - st.x, nextBuoy.z - st.z) : 0;
+
+    // Detect wrong-way heading
+    const proj = projectOntoTrack(st.x, st.z, this.trackGeom);
+    const headingDot = Math.sin(st.yaw) * proj.dirX + Math.cos(st.yaw) * proj.dirZ;
+    const wrongWay = this.phase === 'racing' && st.speed > 5 && headingDot < -0.45;
+
+    const minimapRacers = [
+      { id: st.id, x: st.x, z: st.z, isLocal: true, color: st.craft.primaryColor },
+      ...this.botStates.map((b) => ({
+        id: b.id,
+        x: b.x,
+        z: b.z,
+        isLocal: false,
+        color: b.craft.primaryColor,
+      })),
+      ...Array.from(this.remoteRacers.values()).map((r) => ({
+        id: r.id,
+        x: r.x,
+        z: r.z,
+        isLocal: false,
+        color: r.craft.primaryColor,
+      })),
+    ];
+
+    this.options.onTelemetry({
+      phase: this.phase,
+      countdownValue: Math.max(0, Math.ceil(this.countdownTimer)),
+      elapsedMs: this.raceElapsedMs,
+      currentLapMs: Math.max(0, this.raceElapsedMs - st.lapStartTimeMs),
+      bestLapMs: st.bestLapMs > 0 ? st.bestLapMs : null,
+      lap: st.lap,
+      totalLaps: this.totalLaps,
+      position: localStanding?.position ?? 1,
+      totalRacers: standings.length,
+      speedKnots: Math.round(st.speed * 1.94384),
+      speedKmh: Math.round(st.speed * 3.6),
+      turboLevel: st.turboLevel,
+      boostActive: st.boostTimer > 0,
+      airborne: !st.inWater && st.airTime > 0.12,
+      airTimeMs: Math.round(st.airTime * 1000),
+      stuntBanner: this.stuntBanner,
+      buoyBanner: this.buoyBanner,
+      nextBuoySide: nextBuoy ? nextBuoy.side : null,
+      nextBuoyDist: Math.round(nextBuoyDist),
+      wrongWay,
+      cameraMode: this.cameraMode,
+      muted: this.audio.isMuted(),
+      minimapRacers,
+      results: standings,
+    });
+  }
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.disposed) return;
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private tick = (): void => {
+    if (this.disposed) return;
+
+    const now = performance.now();
+    const rawDt = (now - this.lastFrameTs) / 1000;
+    this.lastFrameTs = now;
+    const dt = Math.min(0.05, Math.max(0.001, rawDt));
+
+    if (!this.paused) {
+      this.waveClock += dt;
+
+      if (this.stuntBannerTimer > 0) {
+        this.stuntBannerTimer -= dt;
+        if (this.stuntBannerTimer <= 0) this.stuntBanner = null;
+      }
+      if (this.buoyBannerTimer > 0) {
+        this.buoyBannerTimer -= dt;
+        if (this.buoyBannerTimer <= 0) this.buoyBanner = null;
+      }
+
+      if (this.phase === 'countdown') {
+        this.countdownTimer -= dt;
+        const cInt = Math.ceil(this.countdownTimer);
+        if (cInt < this.lastCountdownInt && cInt > 0) {
+          this.lastCountdownInt = cInt;
+          this.audio.playCountdown(false);
+        }
+        if (this.countdownTimer <= 0) {
+          this.phase = 'racing';
+          this.audio.playCountdown(true);
+        }
+      } else if (this.phase === 'racing') {
+        this.raceElapsedMs += dt * 1000;
+      }
+
+      const raceActive = this.phase === 'racing' && !this.localState.finished;
+      const localInput = raceActive
+        ? this.readLocalInput()
+        : this.localState.finished
+          ? computeBotInput(this.localState, this.trackGeom, this.track)
+          : { throttle: 0, brake: 0, steer: 0, pitchTrim: 0, boost: false, trick: false };
+
+      const localStep = stepCraftPhysics(
+        this.localState,
+        localInput,
+        this.track,
+        this.trackGeom.ramps,
+        this.waveClock,
+        dt,
+        this.phase !== 'countdown'
+      );
+
+      if (localStep.boostTriggered) this.audio.playBoost();
+      if (localStep.splash > 0.45) this.audio.playSplash(localStep.splash);
+      if (localStep.stuntCompleted) {
+        this.stuntBanner = localStep.stuntCompleted;
+        this.stuntBannerTimer = 1.8;
+        this.audio.playBuoyPass(5);
+      }
+
+      if (this.phase === 'racing') {
+        this.evaluateBuoyAndLap(this.localState, true);
+
+        // Record ghost trail at 10Hz for Time Trial
+        if (this.options.mode === 'time_trial') {
+          const sec = this.raceElapsedMs / 1000;
+          if (sec - this.lastGhostSampleSec >= 0.1 && this.recordedGhost.length < 2400) {
+            this.lastGhostSampleSec = sec;
+            this.recordedGhost.push({
+              t: sec,
+              x: this.localState.x,
+              y: this.localState.y,
+              z: this.localState.z,
+              yaw: this.localState.yaw,
+              pitch: this.localState.pitch,
+              roll: this.localState.roll,
+            });
+          }
+        }
+      }
+
+      this.syncRigToState(this.localRig, this.localState);
+      this.emitWakeAndSpray(this.localState, dt);
+      this.audio.updateCraft(
+        this.localState.speed,
+        this.localState.throttleVisual,
+        this.localState.inWater,
+        this.localState.boostTimer > 0
+      );
+
+      // Step AI rivals
+      for (const bot of this.botStates) {
+        const bInput =
+          this.phase === 'countdown'
+            ? { throttle: 0, brake: 0, steer: 0, pitchTrim: 0, boost: false, trick: false }
+            : computeBotInput(bot, this.trackGeom, this.track);
+        stepCraftPhysics(bot, bInput, this.track, this.trackGeom.ramps, this.waveClock, dt, this.phase !== 'countdown');
+        if (this.phase === 'racing') {
+          this.evaluateBuoyAndLap(bot, false);
+        }
+        const rig = this.botRigs.get(bot.id);
+        if (rig) this.syncRigToState(rig, bot);
+        this.emitWakeAndSpray(bot, dt);
+      }
+
+      // Soft craft-to-craft hull collision pushout
+      const allCraft = [this.localState, ...this.botStates];
+      for (let i = 0; i < allCraft.length; i++) {
+        for (let j = i + 1; j < allCraft.length; j++) {
+          const a = allCraft[i];
+          const b = allCraft[j];
+          const dx = b.x - a.x;
+          const dz = b.z - a.z;
+          const dist = Math.hypot(dx, dz);
+          const minSep = 2.45;
+          if (dist > 0.001 && dist < minSep) {
+            const nx = dx / dist;
+            const nz = dz / dist;
+            const overlap = (minSep - dist) * 0.5;
+            a.x -= nx * overlap;
+            a.z -= nz * overlap;
+            b.x += nx * overlap;
+            b.z += nz * overlap;
+            a.vx -= nx * 2.5;
+            a.vz -= nz * 2.5;
+            b.vx += nx * 2.5;
+            b.vz += nz * 2.5;
+          }
+        }
+      }
+
+      // Send live multiplayer packet at ~16Hz
+      if (this.options.onSendNetworkState && now - this.lastNetworkSendTs >= 60) {
+        this.lastNetworkSendTs = now;
+        this.options.onSendNetworkState({
+          id: this.localState.id,
+          racerName: this.localState.racerName,
+          craft: this.localState.craft,
+          x: this.localState.x,
+          y: this.localState.y,
+          z: this.localState.z,
+          yaw: this.localState.yaw,
+          pitch: this.localState.pitch,
+          roll: this.localState.roll,
+          speed: this.localState.speed,
+          lap: this.localState.lap,
+          progress: this.localState.totalProgress,
+          turboLevel: this.localState.turboLevel,
+          finished: this.localState.finished,
+          finishTimeMs: this.localState.finishTimeMs,
+          bestLapMs: this.localState.bestLapMs,
+        });
+      }
+
+      this.updateDynamicObjects(dt);
+      this.updateParticles(dt);
+      this.updateCamera(dt);
+      this.emitTelemetry(now);
+    }
+
+    this.renderer.render(this.scene, this.camera);
+
+    if (this.isSoftwareGl) {
+      this.afterDraw(this.tick);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  };
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('resize', this.onResize);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
+
+    this.audio.dispose();
+    this.localRig?.dispose();
+    this.ghostRig?.dispose();
+    this.botRigs.forEach((r) => r.dispose());
+    this.remoteRacers.forEach((r) => r.rig.dispose());
+
+    this.scene.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.geometry?.dispose();
+        if (Array.isArray(mesh.material)) {
+          mesh.material.forEach((m) => m.dispose());
+        } else {
+          mesh.material?.dispose();
+        }
+      }
+    });
+
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentElement) {
+      this.renderer.domElement.parentElement.removeChild(this.renderer.domElement);
+    }
+  }
+}
+
+// Keep unused import check satisfied
+void _tempColor;

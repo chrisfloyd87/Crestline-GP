@@ -1,0 +1,347 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, RotateCcw } from 'lucide-react';
+import { WatercraftShowroom } from '../game/showroomScene';
+import {
+  DEFAULT_CRAFT,
+  HULL_SPECS,
+  TUNING_BUDGET,
+  type DecalStyle,
+  type HullId,
+  type WatercraftConfig,
+} from '../types';
+
+interface GarageViewProps {
+  craft: WatercraftConfig;
+  racerName: string;
+  signedIn: boolean;
+  onSave: (racerName: string, craft: WatercraftConfig) => Promise<void>;
+}
+
+const PRIMARY_SWATCHES = ['#0ea5e9', '#ef4444', '#10b981', '#f97316', '#facc15', '#e2e8f0', '#1e293b', '#6366f1'];
+const ACCENT_SWATCHES = ['#f59e0b', '#06b6d4', '#f43f5e', '#84cc16', '#ffffff', '#0f172a', '#fb923c', '#38bdf8'];
+const TRIM_SWATCHES = ['#f8fafc', '#0f172a', '#cbd5e1', '#fef08a', '#bae6fd'];
+const DECALS: { id: DecalStyle; label: string }[] = [
+  { id: 'chevron', label: 'Apex Chevron' },
+  { id: 'stripe', label: 'Center Stripe' },
+  { id: 'wave', label: 'Tidal Crest' },
+  { id: 'carbon', label: 'Carbon Slash' },
+];
+
+export const GarageView: React.FC<GarageViewProps> = ({ craft, racerName, signedIn, onSave }) => {
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const showroomRef = useRef<WatercraftShowroom | null>(null);
+
+  const [draftCraft, setDraftCraft] = useState<WatercraftConfig>(craft);
+  const [draftName, setDraftName] = useState(racerName);
+  const [saving, setSaving] = useState(false);
+  const [savedToast, setSavedToast] = useState(false);
+
+  // Sync when profile loads from Firebase
+  useEffect(() => {
+    setDraftCraft(craft);
+    setDraftName(racerName);
+  }, [craft, racerName]);
+
+  // Mount 3D showroom once
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const showroom = new WatercraftShowroom(el, draftCraft);
+    showroomRef.current = showroom;
+    return () => {
+      showroom.dispose();
+      showroomRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Live 3D mesh update when customization changes
+  useEffect(() => {
+    showroomRef.current?.updateCraft(draftCraft);
+  }, [draftCraft]);
+
+  const spec = HULL_SPECS[draftCraft.hullId];
+  const pointsUsed = draftCraft.engineTune + draftCraft.handlingTune + draftCraft.stabilityTune;
+  const pointsRemaining = TUNING_BUDGET - pointsUsed;
+
+  const adjustTune = (field: 'engineTune' | 'handlingTune' | 'stabilityTune', nextVal: number) => {
+    const clamped = Math.max(1, Math.min(5, nextVal));
+    const current = draftCraft[field];
+    const delta = clamped - current;
+    if (delta > pointsRemaining) return;
+    setDraftCraft((prev) => ({ ...prev, [field]: clamped }));
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      await onSave(draftName, draftCraft);
+      setSavedToast(true);
+      window.setTimeout(() => setSavedToast(false), 2400);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Effective stat readout (base hull + tuning)
+  const effectiveSpeed = Math.min(10, spec.topSpeed + (draftCraft.engineTune - 3) * 0.45);
+  const effectiveHandling = Math.min(10, spec.handling + (draftCraft.handlingTune - 3) * 0.45);
+  const effectiveStability = Math.min(10, spec.stability + (draftCraft.stabilityTune - 3) * 0.45);
+
+  return (
+    <div className="space-y-8">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="font-display text-3xl font-bold text-white">Watercraft Garage</h1>
+          <p className="text-sm text-slate-400 mt-1">
+            Drag to inspect your jet ski in 3D. Hull geometry and tuning directly alter buoyancy, carving bite, and top speed.
+          </p>
+        </div>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setDraftCraft(DEFAULT_CRAFT)}
+            className="px-4 py-2 rounded-lg border border-white/15 hover:bg-white/5 text-slate-300 text-sm font-medium flex items-center gap-2 cursor-pointer"
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>Reset</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSave()}
+            disabled={saving}
+            className="px-5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-semibold text-sm flex items-center gap-2 transition-colors cursor-pointer"
+          >
+            <Check className="w-4 h-4" />
+            <span>{saving ? 'Saving...' : savedToast ? 'Saved' : signedIn ? 'Save to Cloud' : 'Save Setup'}</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
+        {/* Left: Interactive 3D Showroom + Live Performance Readout */}
+        <div className="lg:col-span-7 flex flex-col gap-5">
+          <div className="relative rounded-xl overflow-hidden border border-white/10 bg-[#0c1b29] h-[390px] sm:h-[440px]">
+            <div ref={viewportRef} className="w-full h-full" />
+            <div className="pointer-events-none absolute top-4 left-4 bg-[#09131c]/82 border border-white/10 rounded-lg px-3.5 py-2">
+              <div className="font-display text-lg font-bold text-white">{spec.name}</div>
+              <div className="text-xs text-cyan-300">{spec.archetype} · #{draftCraft.numberPlate}</div>
+            </div>
+            <div className="pointer-events-none absolute bottom-3 right-4 text-xs text-slate-400">
+              Drag to orbit 360°
+            </div>
+          </div>
+
+          {/* Performance Telemetry Bars */}
+          <div className="bg-[#0f1e2c] border border-white/10 rounded-xl p-5 grid grid-cols-1 sm:grid-cols-3 gap-5">
+            {[
+              { label: 'Top Speed', val: effectiveSpeed, color: 'bg-amber-400' },
+              { label: 'Slalom Handling', val: effectiveHandling, color: 'bg-cyan-400' },
+              { label: 'Wave Stability', val: effectiveStability, color: 'bg-emerald-400' },
+            ].map((bar) => (
+              <div key={bar.label}>
+                <div className="flex items-center justify-between text-xs mb-1.5">
+                  <span className="text-slate-300 font-medium">{bar.label}</span>
+                  <span className="font-mono text-white tabular-nums">{bar.val.toFixed(1)} / 10</span>
+                </div>
+                <div className="h-2 bg-slate-800 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full ${bar.color} transition-all duration-200`}
+                    style={{ width: `${Math.min(100, (bar.val / 10) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Right: Customization Controls */}
+        <div className="lg:col-span-5 bg-[#0f1e2c] border border-white/10 rounded-xl p-6 space-y-6">
+          {/* Racer Name & Race Number */}
+          <div className="grid grid-cols-3 gap-3">
+            <div className="col-span-2">
+              <label htmlFor="racer-name-input" className="block text-xs font-medium text-slate-400 mb-1.5">
+                Racer Callsign
+              </label>
+              <input
+                id="racer-name-input"
+                type="text"
+                maxLength={24}
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-[#09131c] border border-white/15 text-sm text-white focus:outline-none focus:border-cyan-400"
+              />
+            </div>
+            <div>
+              <label htmlFor="race-number-input" className="block text-xs font-medium text-slate-400 mb-1.5">
+                Plate #
+              </label>
+              <input
+                id="race-number-input"
+                type="number"
+                min={1}
+                max={99}
+                value={draftCraft.numberPlate}
+                onChange={(e) =>
+                  setDraftCraft((prev) => ({
+                    ...prev,
+                    numberPlate: Math.max(1, Math.min(99, Number(e.target.value) || 1)),
+                  }))
+                }
+                className="w-full px-3 py-2 rounded-lg bg-[#09131c] border border-white/15 text-sm font-mono tabular-nums text-white focus:outline-none focus:border-cyan-400"
+              />
+            </div>
+          </div>
+
+          {/* Hull Class Picker */}
+          <div className="space-y-2">
+            <div className="text-xs font-medium text-slate-400">Hull Class</div>
+            <div className="grid grid-cols-2 gap-2">
+              {(Object.keys(HULL_SPECS) as HullId[]).map((hId) => {
+                const h = HULL_SPECS[hId];
+                const active = draftCraft.hullId === hId;
+                return (
+                  <button
+                    key={hId}
+                    type="button"
+                    onClick={() => setDraftCraft((prev) => ({ ...prev, hullId: hId }))}
+                    className={`p-3 rounded-lg text-left border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-cyan-500/15 border-cyan-400 text-white'
+                        : 'bg-[#09131c] border-white/10 text-slate-300 hover:border-white/25'
+                    }`}
+                  >
+                    <div className="font-display text-sm font-bold">{h.name}</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">{h.archetype}</div>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-xs text-slate-400">{spec.description}</p>
+          </div>
+
+          {/* Paint Swatches & Decal Style */}
+          <div className="space-y-4 border-t border-white/10 pt-4">
+            <div className="grid grid-cols-1 gap-3">
+              <div>
+                <div className="text-xs font-medium text-slate-400 mb-2">Primary Hull Paint</div>
+                <div className="flex flex-wrap gap-2">
+                  {PRIMARY_SWATCHES.map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      aria-label={`Primary color ${hex}`}
+                      onClick={() => setDraftCraft((prev) => ({ ...prev, primaryColor: hex }))}
+                      className={`w-7 h-7 rounded-md border-2 transition-transform cursor-pointer ${
+                        draftCraft.primaryColor === hex ? 'border-white scale-110' : 'border-white/15'
+                      }`}
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-xs font-medium text-slate-400 mb-2">Accent & Vest Color</div>
+                <div className="flex flex-wrap gap-2">
+                  {ACCENT_SWATCHES.map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      aria-label={`Accent color ${hex}`}
+                      onClick={() => setDraftCraft((prev) => ({ ...prev, accentColor: hex }))}
+                      className={`w-7 h-7 rounded-md border-2 transition-transform cursor-pointer ${
+                        draftCraft.accentColor === hex ? 'border-white scale-110' : 'border-white/15'
+                      }`}
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-xs font-medium text-slate-400 mb-2">Lower Hull & Helmet Trim</div>
+                <div className="flex flex-wrap gap-2">
+                  {TRIM_SWATCHES.map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      aria-label={`Trim color ${hex}`}
+                      onClick={() => setDraftCraft((prev) => ({ ...prev, trimColor: hex }))}
+                      className={`w-7 h-7 rounded-md border-2 transition-transform cursor-pointer ${
+                        draftCraft.trimColor === hex ? 'border-cyan-400 scale-110' : 'border-white/15'
+                      }`}
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs font-medium text-slate-400 mb-2">Livery Decal</div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-[#09131c] p-1 rounded-lg border border-white/10">
+                {DECALS.map((d) => (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => setDraftCraft((prev) => ({ ...prev, decalStyle: d.id }))}
+                    className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      draftCraft.decalStyle === d.id
+                        ? 'bg-slate-800 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {d.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* 10-Point Balanced Tuning Allocation */}
+          <div className="space-y-3 border-t border-white/10 pt-4">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-slate-400">Performance Tuning</span>
+              <span className="text-xs font-mono text-cyan-300 tabular-nums">
+                {pointsRemaining} pts available
+              </span>
+            </div>
+            {(
+              [
+                { key: 'engineTune', label: 'Jet Pump / Engine' },
+                { key: 'handlingTune', label: 'Carving Keels' },
+                { key: 'stabilityTune', label: 'Wave Suspension' },
+              ] as const
+            ).map((row) => {
+              const val = draftCraft[row.key];
+              return (
+                <div key={row.key} className="flex items-center justify-between gap-3">
+                  <span className="text-xs text-slate-200 w-32">{row.label}</span>
+                  <div className="flex-1 flex items-center gap-1.5">
+                    {[1, 2, 3, 4, 5].map((lvl) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        onClick={() => adjustTune(row.key, lvl)}
+                        className={`flex-1 h-6 rounded-sm text-[11px] font-mono transition-colors cursor-pointer ${
+                          lvl <= val
+                            ? 'bg-cyan-500 text-slate-950 font-bold'
+                            : lvl - val <= pointsRemaining
+                              ? 'bg-slate-800 hover:bg-slate-700 text-slate-400'
+                              : 'bg-slate-900 text-slate-600 cursor-not-allowed'
+                        }`}
+                      >
+                        {lvl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

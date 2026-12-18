@@ -1,0 +1,238 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidColor(c) {
+      return c is string && c.size() == 7 && c.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidTrackId(t) {
+      return t is string && t.size() >= 1 && t.size() <= 24 && t in ['dolphin-cove', 'drake-marina', 'glacier-bay', 'typhoon-atoll'];
+    }
+
+    function isValidHull(h) {
+      return h is string && h.size() >= 1 && h.size() <= 16 && h in ['viper', 'marlin', 'titan', 'phantom'];
+    }
+
+    function isValidDecal(d) {
+      return d is string && d.size() >= 1 && d.size() <= 16 && d in ['stripe', 'chevron', 'wave', 'carbon'];
+    }
+
+    function isValidCraft(craft) {
+      return craft is map
+        && craft.keys().hasAll(['hullId', 'primaryColor', 'accentColor', 'trimColor', 'decalStyle', 'numberPlate', 'engineTune', 'handlingTune', 'stabilityTune'])
+        && craft.keys().hasOnly(['hullId', 'primaryColor', 'accentColor', 'trimColor', 'decalStyle', 'numberPlate', 'engineTune', 'handlingTune', 'stabilityTune'])
+        && isValidHull(craft.hullId)
+        && isValidColor(craft.primaryColor)
+        && isValidColor(craft.accentColor)
+        && isValidColor(craft.trimColor)
+        && isValidDecal(craft.decalStyle)
+        && craft.numberPlate is number && craft.numberPlate >= 1 && craft.numberPlate <= 99
+        && craft.engineTune is number && craft.engineTune >= 1 && craft.engineTune <= 5
+        && craft.handlingTune is number && craft.handlingTune >= 1 && craft.handlingTune <= 5
+        && craft.stabilityTune is number && craft.stabilityTune >= 1 && craft.stabilityTune <= 5;
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidProfile(data) {
+      return data.keys().hasAll(['uid', 'racerName', 'craft', 'totalRaces', 'totalWins', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'racerName', 'craft', 'totalRaces', 'totalWins', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.racerName is string && data.racerName.size() >= 2 && data.racerName.size() <= 24
+        && isValidCraft(data.craft)
+        && data.totalRaces is number && data.totalRaces >= 0 && data.totalRaces <= 100000
+        && data.totalWins is number && data.totalWins >= 0 && data.totalWins <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRecord(data) {
+      return data.keys().hasAll(['uid', 'racerName', 'trackId', 'mode', 'totalTimeMs', 'bestLapMs', 'craftHull', 'craftColor', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'racerName', 'trackId', 'mode', 'totalTimeMs', 'bestLapMs', 'craftHull', 'craftColor', 'isPublic', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.racerName is string && data.racerName.size() >= 2 && data.racerName.size() <= 24
+        && isValidTrackId(data.trackId)
+        && data.mode is string && data.mode.size() >= 4 && data.mode.size() <= 16 && data.mode in ['race', 'time_trial']
+        && data.totalTimeMs is number && data.totalTimeMs >= 10000 && data.totalTimeMs <= 3600000
+        && data.bestLapMs is number && data.bestLapMs >= 3000 && data.bestLapMs <= 3600000
+        && isValidHull(data.craftHull)
+        && isValidColor(data.craftColor)
+        && data.isPublic is bool && data.isPublic == true
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTournament(data) {
+      return data.keys().hasAll(['title', 'hostUid', 'hostName', 'trackIds', 'status', 'maxEntries', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'hostUid', 'hostName', 'trackIds', 'status', 'maxEntries', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 48
+        && isValidId(data.hostUid)
+        && data.hostUid == request.auth.uid
+        && data.hostName is string && data.hostName.size() >= 2 && data.hostName.size() <= 24
+        && data.trackIds is list && data.trackIds.size() >= 1 && data.trackIds.size() <= 4
+        && data.trackIds[0] is string
+        && data.trackIds.hasOnly(['dolphin-cove', 'drake-marina', 'glacier-bay', 'typhoon-atoll'])
+        && data.status is string && data.status.size() >= 4 && data.status.size() <= 12 && data.status in ['open', 'active', 'completed']
+        && data.maxEntries is number && data.maxEntries >= 4 && data.maxEntries <= 32
+        && data.isPublic is bool && data.isPublic == true
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTournamentEntry(data) {
+      return data.keys().hasAll(['uid', 'racerName', 'craftHull', 'craftColor', 'points', 'totalTimeMs', 'bestLapMs', 'completedTracks', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'racerName', 'craftHull', 'craftColor', 'points', 'totalTimeMs', 'bestLapMs', 'completedTracks', 'isPublic', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.racerName is string && data.racerName.size() >= 2 && data.racerName.size() <= 24
+        && isValidHull(data.craftHull)
+        && isValidColor(data.craftColor)
+        && data.points is number && data.points >= 0 && data.points <= 400
+        && data.totalTimeMs is number && data.totalTimeMs >= 0 && data.totalTimeMs <= 14400000
+        && data.bestLapMs is number && data.bestLapMs >= 0 && data.bestLapMs <= 3600000
+        && data.completedTracks is list && data.completedTracks.size() <= 4
+        && (data.completedTracks.size() == 0 || (data.completedTracks[0] is string && data.completedTracks.hasOnly(['dolphin-cove', 'drake-marina', 'glacier-bay', 'typhoon-atoll'])))
+        && data.isPublic is bool && data.isPublic == true
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection 1: Private Player Profiles (Owner-Only, Zero Public PII) ---
+    match /profiles/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(uid)
+        && isValidProfile(incoming())
+        && request.auth.uid == uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(uid)
+        && isValidProfile(incoming())
+        && request.auth.uid == uid
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update customization & racer name
+          incoming().diff(existing()).affectedKeys().hasOnly(['racerName', 'craft', 'updatedAt']) ||
+          // Action: Increment career race stats
+          incoming().diff(existing()).affectedKeys().hasOnly(['totalRaces', 'totalWins', 'updatedAt'])
+        );
+      allow delete: if false;
+    }
+
+    // --- Collection 2: Public Track Records & Personal Bests ---
+    match /records/{recordId} {
+      allow get: if isValidId(recordId) && existing().isPublic == true;
+      allow list: if existing().isPublic == true;
+      allow create: if isVerified()
+        && isValidId(recordId)
+        && isValidRecord(incoming())
+        && recordId == incoming().trackId + '_' + incoming().mode + '_' + request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(recordId)
+        && isValidRecord(incoming())
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().trackId == existing().trackId
+        && incoming().mode == existing().mode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Improve personal record time
+          incoming().diff(existing()).affectedKeys().hasOnly(['racerName', 'totalTimeMs', 'bestLapMs', 'craftHull', 'craftColor', 'updatedAt'])
+        );
+      allow delete: if isVerified() && isValidId(recordId) && existing().uid == request.auth.uid;
+    }
+
+    // --- Collection 3: Online Racing Tournaments ---
+    match /tournaments/{tournamentId} {
+      allow get: if isValidId(tournamentId) && existing().isPublic == true;
+      allow list: if existing().isPublic == true;
+      allow create: if isVerified()
+        && isValidId(tournamentId)
+        && isValidTournament(incoming())
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(tournamentId)
+        && isValidTournament(incoming())
+        && existing().hostUid == request.auth.uid
+        && existing().status != 'completed'
+        && incoming().hostUid == existing().hostUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Start open tournament
+          (existing().status == 'open' && incoming().status == 'active' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          // Action: Complete tournament (Terminal State Lock)
+          (existing().status in ['open', 'active'] && incoming().status == 'completed' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if false;
+
+      // --- Collection 4: Tournament Entries Subcollection (Master Gate Protected) ---
+      match /entries/{entryUid} {
+        allow get: if isValidId(tournamentId) && isValidId(entryUid) && existing().isPublic == true;
+        allow list: if isValidId(tournamentId) && existing().isPublic == true;
+        allow create: if isVerified()
+          && isValidId(tournamentId)
+          && isValidId(entryUid)
+          && entryUid == request.auth.uid
+          && isValidTournamentEntry(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/tournaments/$(tournamentId))
+          && get(/databases/$(database)/documents/tournaments/$(tournamentId)).data.status in ['open', 'active'];
+        allow update: if isVerified()
+          && isValidId(tournamentId)
+          && isValidId(entryUid)
+          && entryUid == request.auth.uid
+          && isValidTournamentEntry(incoming())
+          && existing().uid == request.auth.uid
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Submit race leg score & lap time
+            incoming().diff(existing()).affectedKeys().hasOnly(['racerName', 'craftHull', 'craftColor', 'points', 'totalTimeMs', 'bestLapMs', 'completedTracks', 'updatedAt'])
+          )
+          && exists(/databases/$(database)/documents/tournaments/$(tournamentId))
+          && get(/databases/$(database)/documents/tournaments/$(tournamentId)).data.status in ['open', 'active'];
+        allow delete: if false;
+      }
+    }
+  }
+}
