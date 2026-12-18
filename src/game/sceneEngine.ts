@@ -133,6 +133,7 @@ export interface RaceEngineOptions {
   onTelemetry: (telemetry: RaceTelemetry) => void;
   onFinish: (results: RaceFinishEntry[], recordedGhost: GhostSample[]) => void;
   onSendNetworkState?: (packet: RemoteRacerPacket) => void;
+  onTogglePause?: () => void;
 }
 
 const BOT_PROFILES: { name: string; hull: HullId; primary: string; accent: string; trim: string; number: number; skill: number; lane: number }[] = [
@@ -188,9 +189,23 @@ export class JetSkiRaceEngine {
   private particleMesh!: THREE.InstancedMesh;
   private particleCursor = 0;
 
-  // Input state
+  // Input state (Keyboard, Touch, and PC Gamepad)
   private keys = new Set<string>();
-  private touchInput = { throttle: 0, brake: 0, steer: 0, boost: false, trick: false };
+  private touchInput = {
+    throttle: 0,
+    brake: 0,
+    steer: 0,
+    pitchTrim: 0,
+    autoGas: false,
+    boost: false,
+    trick: false,
+  };
+  private touchBoostLatchTimer = 0;
+  private gamepadConnected = false;
+  private gamepadName: string | null = null;
+  private prevGpPause = false;
+  private prevGpCamera = false;
+  private lastRumbleTs = 0;
 
   // Race timing & UI state
   private phase: 'countdown' | 'racing' | 'finished' = 'countdown';
@@ -244,7 +259,7 @@ export class JetSkiRaceEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = this.track.starrySky ? 1.16 : 1.08;
+    this.renderer.toneMappingExposure = this.track.starrySky ? 0.96 : 0.88;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -275,32 +290,32 @@ export class JetSkiRaceEngine {
     this.buildParticles();
     this.spawnRacers();
 
-    // UE5-inspired UnrealBloomPass post-processing pipeline on hardware GPUs
-    // High daytime threshold ensures sunlit water never blooms into glare, while neon arrows & lights pop cleanly
-    if (!this.isSoftwareGl) {
+    // Disable daytime bloom entirely to prevent glare/flashing on sunlit water;
+    // keep only an ultra-gentle, high-threshold glow on night-sky Prism Tideway.
+    if (!this.isSoftwareGl && this.track.starrySky) {
       const composer = new EffectComposer(this.renderer);
       composer.setSize(width, height);
       composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
       composer.addPass(new RenderPass(this.scene, this.camera));
-      const bloomStrength = this.track.starrySky
-        ? (this.track.bloomStrength ?? 0.58)
-        : Math.min(0.22, (this.track.bloomStrength ?? 0.24) * 0.65);
       const bloomPass = new UnrealBloomPass(
         new THREE.Vector2(width, height),
-        bloomStrength,
-        0.45,
-        this.track.starrySky ? 0.62 : 0.96
+        0.16,
+        0.35,
+        0.9
       );
       composer.addPass(bloomPass);
       composer.addPass(new OutputPass());
       this.composer = composer;
     }
 
-    // Context loss safety
+    // Context loss safety & input listeners
     this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('resize', this.onResize);
+    window.addEventListener('gamepadconnected', this.onGamepadChange);
+    window.addEventListener('gamepaddisconnected', this.onGamepadChange);
+    this.refreshGamepadStatus();
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
@@ -313,7 +328,7 @@ export class JetSkiRaceEngine {
   }
 
   private buildSkyAndLighting(): void {
-    // Procedural atmospheric sky dome with volumetric-style clouds OR cosmic aurora starfield
+    // Procedural atmospheric sky dome with soft glare-free clouds OR calm cosmic aurora starfield
     const skyGeo = new THREE.SphereGeometry(850, 28, 18);
     const skyTimeUniform = { value: this.waveClock };
     this.skyTimeUniform = skyTimeUniform;
@@ -361,34 +376,33 @@ export class JetSkiRaceEngine {
           vec3 sky = mix(horizonColor, topColor, pow(h, 0.65));
 
           if (uStarry > 0.5) {
-            // Crisp cosmic starfield
+            // Calm, steady cosmic starfield (no rapid twinkling)
             vec2 starUv = floor(dir.xz / max(0.18, dir.y + 0.32) * 85.0);
             float sHash = hash21(starUv);
             if (sHash > 0.991 && dir.y > 0.04) {
-              float twinkle = 0.6 + 0.4 * sin(uSkyTime * 3.5 + sHash * 200.0);
-              sky += vec3(0.85, 0.92, 1.0) * twinkle * smoothstep(0.04, 0.25, dir.y);
+              float twinkle = 0.85 + 0.15 * sin(uSkyTime * 0.55 + sHash * 200.0);
+              sky += vec3(0.82, 0.89, 0.98) * twinkle * smoothstep(0.04, 0.25, dir.y);
             }
-            // Animated Aurora Borealis ribbons across the night sky
-            float waveA = sin(dir.x * 5.0 + dir.z * 3.2 + uSkyTime * 0.35);
-            float waveB = cos(dir.x * 8.5 - dir.z * 4.0 - uSkyTime * 0.24);
-            float band = exp(-pow((dir.y - (0.28 + waveA * 0.09)) * 7.5, 2.0));
-            float curtain = smoothstep(0.1, 0.95, 0.5 + 0.5 * waveB);
-            vec3 auroraCol = mix(vec3(0.08, 0.95, 0.65), vec3(0.85, 0.25, 0.98), 0.5 + 0.5 * sin(dir.x * 3.0 + uSkyTime * 0.2));
-            sky += auroraCol * band * curtain * 0.72;
+            // Slow-drifting Aurora Borealis ribbons across the night sky
+            float waveA = sin(dir.x * 5.0 + dir.z * 3.2 + uSkyTime * 0.14);
+            float waveB = cos(dir.x * 8.5 - dir.z * 4.0 - uSkyTime * 0.10);
+            float band = exp(-pow((dir.y - (0.28 + waveA * 0.08)) * 7.5, 2.0));
+            float curtain = smoothstep(0.12, 0.95, 0.5 + 0.5 * waveB);
+            vec3 auroraCol = mix(vec3(0.08, 0.82, 0.60), vec3(0.72, 0.28, 0.88), 0.5 + 0.5 * sin(dir.x * 3.0 + uSkyTime * 0.08));
+            sky += auroraCol * band * curtain * 0.52;
           } else {
-            // Soft layered sunlit clouds
-            vec2 cUv = dir.xz / (max(0.12, dir.y) + 0.24) * 1.15 + vec2(uSkyTime * 0.008, uSkyTime * 0.004);
+            // Soft overcast-diffused daylight clouds with zero harsh solar disc glare
+            vec2 cUv = dir.xz / (max(0.12, dir.y) + 0.24) * 1.15 + vec2(uSkyTime * 0.005, uSkyTime * 0.003);
             float n1 = sin(cUv.x * 2.1 + sin(cUv.y * 1.8)) * cos(cUv.y * 2.3 - cos(cUv.x * 1.4));
             float n2 = sin(cUv.x * 4.7 - cUv.y * 3.1) * 0.5;
             float cloud = smoothstep(0.32, 0.92, (n1 + n2) * 0.5 + 0.35) * smoothstep(0.04, 0.32, dir.y) * (1.0 - smoothstep(0.55, 0.95, dir.y));
-            vec3 cloudCol = mix(vec3(0.95, 0.97, 1.0), sunColor, 0.25);
-            sky = mix(sky, cloudCol, cloud * 0.38);
+            vec3 cloudCol = mix(vec3(0.84, 0.88, 0.92), sunColor * 0.85, 0.18);
+            sky = mix(sky, cloudCol, cloud * 0.34);
 
-            // Soft, low-glare solar disc & gentle horizon warmth
+            // Broad, glare-free atmospheric warmth only (no blinding sun disc or specular hotspot)
             float sunDot = max(dot(dir, sunDir), 0.0);
-            sky += sunColor * smoothstep(0.9965, 0.9992, sunDot) * 0.45;
-            sky += sunColor * pow(sunDot, 54.0) * 0.22;
-            sky += sunColor * pow(sunDot, 8.0) * 0.06;
+            sky += sunColor * pow(sunDot, 6.0) * 0.055;
+            sky = min(sky, vec3(0.76));
           }
 
           gl_FragColor = vec4(sky, 1.0);
@@ -398,18 +412,19 @@ export class JetSkiRaceEngine {
     const skyDome = new THREE.Mesh(skyGeo, skyMat);
     this.scene.add(skyDome);
 
-    // Outdoor sky reflection map (replaces indoor RoomEnvironment)
+    // Soft, low-intensity outdoor reflection map so surfaces never mirror bright hotspots
     const skyScene = new THREE.Scene();
     const envDome = new THREE.Mesh(new THREE.SphereGeometry(50, 16, 12), skyMat);
     skyScene.add(envDome);
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(skyScene, 0, 1, 1000).texture;
+    this.scene.environmentIntensity = 0.28;
     pmrem.dispose();
     envDome.geometry.dispose();
 
-    // Balanced key sun light that tracks the player without blowing out water highlights
+    // Gentle, matte-friendly sun key light + generous diffuse fill to eliminate water glare
     this.sunOffset.set(...this.track.sunPosition).normalize().multiplyScalar(200);
-    const sun = new THREE.DirectionalLight(this.track.sunColorHex, this.track.sunIntensity * 0.72);
+    const sun = new THREE.DirectionalLight(this.track.sunColorHex, this.track.sunIntensity * 0.44);
     sun.position.copy(this.sunOffset);
     sun.castShadow = !this.isSoftwareGl;
     sun.shadow.mapSize.set(2048, 2048);
@@ -425,7 +440,7 @@ export class JetSkiRaceEngine {
     this.scene.add(sun.target);
     this.sun = sun;
 
-    const hemi = new THREE.HemisphereLight(this.track.hemiSkyHex, this.track.hemiGroundHex, 1.15);
+    const hemi = new THREE.HemisphereLight(this.track.hemiSkyHex, this.track.hemiGroundHex, 1.32);
     this.scene.add(hemi);
   }
 
@@ -442,10 +457,12 @@ export class JetSkiRaceEngine {
       uRainbow: { value: this.track.rainbowWater ? 1.0 : 0.0 },
     };
 
+    // High roughness & zero metalness prevent bright specular water-facet flashing (photosensitivity-safe)
     const oceanMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(this.track.waterDeepHex),
-      roughness: this.track.rainbowWater ? 0.22 : 0.24,
-      metalness: this.track.rainbowWater ? 0.14 : 0.08,
+      roughness: this.track.rainbowWater ? 0.62 : 0.72,
+      metalness: 0.0,
+      envMapIntensity: 0.18,
     });
 
     oceanMat.onBeforeCompile = (shader) => {
@@ -504,41 +521,36 @@ export class JetSkiRaceEngine {
         float fFoam = 0.0;
         vec3 w = crestWave(vWorldPos.xz, camDist, fFoam);
 
-        // High-frequency surface ripples that fade cleanly with distance
-        float detFade = 1.0 - smoothstep(25.0, 145.0, camDist);
-        float p1 = vWorldPos.x * 0.92 + vWorldPos.z * 0.54 - uTime * 2.4;
-        float p2 = vWorldPos.x * -0.48 + vWorldPos.z * 1.15 - uTime * 1.9;
-        float p3 = vWorldPos.x * 1.65 - vWorldPos.z * 1.32 + uTime * 2.9;
-        float rDx = (cos(p1) * 0.045 - cos(p2) * 0.03 + cos(p3) * 0.024) * detFade;
-        float rDz = (cos(p1) * 0.026 + cos(p2) * 0.05 - cos(p3) * 0.02) * detFade;
+        // Smooth, slow low-amplitude surface ripples (no high-frequency pixel shimmer or glare)
+        float detFade = 1.0 - smoothstep(18.0, 110.0, camDist);
+        float p1 = vWorldPos.x * 0.62 + vWorldPos.z * 0.42 - uTime * 0.75;
+        float p2 = vWorldPos.x * -0.36 + vWorldPos.z * 0.78 - uTime * 0.62;
+        float p3 = vWorldPos.x * 0.95 - vWorldPos.z * 0.85 + uTime * 0.88;
+        float rDx = (cos(p1) * 0.016 - cos(p2) * 0.012 + cos(p3) * 0.009) * detFade;
+        float rDz = (cos(p1) * 0.011 + cos(p2) * 0.016 - cos(p3) * 0.008) * detFade;
         vec3 oceanN = normalize(vec3(-(w.y + rDx), 1.0, -(w.z + rDz)));
 
         float crestMix = smoothstep(-0.65, 1.25, w.x);
-        vec3 waterCol = mix(uDeepColor, uShallowColor, crestMix * 0.88);
-        // Subsurface turquoise glow on backlit wave crests
-        float sss = smoothstep(0.22, 1.35, w.x) * (0.4 + 0.6 * detFade);
-        waterCol += uShallowColor * sss * 0.22;
+        vec3 waterCol = mix(uDeepColor, uShallowColor, crestMix * 0.86);
+        // Gentle subsurface color shift on wave crests without harsh specular sparkles
+        float sss = smoothstep(0.24, 1.35, w.x) * (0.35 + 0.45 * detFade);
+        waterCol += uShallowColor * sss * 0.14;
 
-        // Subtle, glare-free Fresnel & soft sun shimmer on wave facets
         vec3 viewDirW = normalize(cameraPosition - vWorldPos);
-        float fresnel = pow(1.0 - max(dot(viewDirW, oceanN), 0.0), 4.0);
-        vec3 halfV = normalize(viewDirW + uSunDir);
-        float glint = pow(max(dot(oceanN, halfV), 0.0), 96.0) * (0.35 + 0.65 * detFade);
-        waterCol += uSunColor * glint * 0.14;
+        float fresnel = pow(1.0 - max(dot(viewDirW, oceanN), 0.0), 4.5);
 
-        // Mario Kart Rainbow Road style iridescent prism water for Prism Tideway!
+        // Calm, silky iridescent prism water for Prism Tideway (slow scroll, soft luminance)
         vec3 prismGlow = vec3(0.0);
         if (uRainbow > 0.5) {
-          float bandPhase = (vWorldPos.x * 0.026 + vWorldPos.z * 0.026) - uTime * 0.85 + w.x * 0.95;
-          vec3 rainbow = 0.55 + 0.45 * cos(6.28318 * (bandPhase + vec3(0.0, 0.33, 0.67)));
-          // Luminous flowing rainbow bands + extra vivid crest sheen
-          waterCol = mix(waterCol * 0.65, rainbow * 1.05, 0.58 + 0.32 * fresnel + 0.22 * crestMix);
-          prismGlow = rainbow * (0.28 + 0.48 * crestMix + 0.35 * fresnel);
+          float bandPhase = (vWorldPos.x * 0.022 + vWorldPos.z * 0.022) - uTime * 0.16 + w.x * 0.55;
+          vec3 rainbow = 0.42 + 0.28 * cos(6.28318 * (bandPhase + vec3(0.0, 0.33, 0.67)));
+          waterCol = mix(waterCol * 0.72, rainbow * 0.88, 0.52 + 0.22 * fresnel + 0.16 * crestMix);
+          prismGlow = rainbow * (0.12 + 0.15 * crestMix + 0.08 * fresnel);
         }
 
         float rippleShimmer = (sin(p1) + sin(p2)) * 0.5 * detFade;
-        float foamMask = smoothstep(0.30, 0.88, fFoam + rippleShimmer * 0.09);
-        diffuseColor.rgb = mix(waterCol, uFoamColor, foamMask * 0.82);
+        float foamMask = smoothstep(0.32, 0.90, fFoam + rippleShimmer * 0.06);
+        diffuseColor.rgb = mix(waterCol, uFoamColor * 0.84, foamMask * 0.70);
         `
       );
 
@@ -700,19 +712,18 @@ export class JetSkiRaceEngine {
       const haloMat = new THREE.MeshStandardMaterial({
         color: baseColor,
         emissive: emissiveColor,
-        emissiveIntensity: 1.5,
-        roughness: 0.2,
+        emissiveIntensity: 0.95,
+        roughness: 0.3,
       });
       const haloRing = new THREE.Mesh(haloRingGeo, haloMat);
       haloRing.position.y = 0.28;
       group.add(haloRing);
 
-      // Additive vertical light column shown on the immediate next target buoy
+      // Soft translucent vertical guide beacon on the immediate next target buoy (no additive whiteout)
       const beamMat = new THREE.MeshBasicMaterial({
         color: isRight ? 0xff4d62 : 0xfde047,
         transparent: true,
-        opacity: 0.22,
-        blending: THREE.AdditiveBlending,
+        opacity: 0.13,
         depthWrite: false,
         side: THREE.DoubleSide,
       });
@@ -721,7 +732,7 @@ export class JetSkiRaceEngine {
       beam.visible = false;
       group.add(beam);
 
-      // Big 3D Neon Arrow mounted directly atop the floating base (always visible!)
+      // Big 3D Neon Arrow mounted directly atop the floating base (vivid yet steady & glare-free)
       const arrowGroup = new THREE.Group();
       arrowGroup.position.set(0, 3.25, 0);
 
@@ -731,9 +742,9 @@ export class JetSkiRaceEngine {
       const arrowMat = new THREE.MeshStandardMaterial({
         color: baseColor,
         emissive: emissiveColor,
-        emissiveIntensity: 1.45,
-        roughness: 0.16,
-        metalness: 0.1,
+        emissiveIntensity: 0.95,
+        roughness: 0.28,
+        metalness: 0.05,
       });
       const arrowMesh = new THREE.Mesh(arrowGeo, arrowMat);
       arrowMesh.castShadow = true;
@@ -1184,6 +1195,12 @@ export class JetSkiRaceEngine {
     Object.assign(this.touchInput, partial);
   }
 
+  public triggerTouchBoostOrStunt(): void {
+    this.audio.unlock();
+    // Latch for 280ms so a quick mobile thumb tap always fires cleanly across physics substeps
+    this.touchBoostLatchTimer = 0.28;
+  }
+
   public cycleCamera(): void {
     const order: ('chase' | 'action' | 'cockpit')[] = ['chase', 'action', 'cockpit'];
     this.cameraMode = order[(order.indexOf(this.cameraMode) + 1) % order.length];
@@ -1217,6 +1234,95 @@ export class JetSkiRaceEngine {
     this.keys.delete(e.code);
   };
 
+  private onGamepadChange = (): void => {
+    this.refreshGamepadStatus();
+  };
+
+  private getActiveGamepad(): Gamepad | null {
+    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
+      return null;
+    }
+    let pads: (Gamepad | null)[];
+    try {
+      pads = Array.from(navigator.getGamepads());
+    } catch {
+      return null;
+    }
+    const standard = pads.find((p) => p && p.connected && p.mapping === 'standard');
+    const active = standard ?? pads.find((p) => p && p.connected) ?? null;
+    if (active) {
+      this.gamepadConnected = true;
+      const cleaned = active.id.replace(/\s*\([^)]*\)/g, '').trim();
+      this.gamepadName = cleaned ? cleaned.slice(0, 26) : 'Controller';
+    } else {
+      this.gamepadConnected = false;
+      this.gamepadName = null;
+    }
+    return active;
+  }
+
+  private refreshGamepadStatus(): void {
+    this.getActiveGamepad();
+  }
+
+  private pollGamepadActions(): void {
+    const gp = this.getActiveGamepad();
+    if (!gp) {
+      this.prevGpPause = false;
+      this.prevGpCamera = false;
+      return;
+    }
+
+    const startPressed = Boolean(gp.buttons[9]?.pressed);
+    if (startPressed && !this.prevGpPause) {
+      this.audio.unlock();
+      this.options.onTogglePause?.();
+    }
+    this.prevGpPause = startPressed;
+
+    const camPressed = Boolean(gp.buttons[8]?.pressed || gp.buttons[11]?.pressed);
+    if (camPressed && !this.prevGpCamera && !this.paused) {
+      this.audio.unlock();
+      this.cycleCamera();
+    }
+    this.prevGpCamera = camPressed;
+  }
+
+  private triggerRumble(strongMagnitude: number, weakMagnitude: number, durationMs: number): void {
+    const now = performance.now();
+    if (now - this.lastRumbleTs < 120) return;
+    const gp = this.getActiveGamepad();
+    if (!gp) return;
+    const actuator = (
+      gp as Gamepad & {
+        vibrationActuator?: {
+          playEffect?: (
+            type: string,
+            params: {
+              startDelay: number;
+              duration: number;
+              weakMagnitude: number;
+              strongMagnitude: number;
+            }
+          ) => Promise<string>;
+        };
+      }
+    ).vibrationActuator;
+    if (actuator && typeof actuator.playEffect === 'function') {
+      this.lastRumbleTs = now;
+      void actuator
+        .playEffect('dual-rumble', {
+          startDelay: 0,
+          duration: durationMs,
+          weakMagnitude: Math.min(1, Math.max(0, weakMagnitude)),
+          strongMagnitude: Math.min(1, Math.max(0, strongMagnitude)),
+        })
+        .catch(() => {
+          // Ignore unsupported browser rumble errors
+        });
+    }
+  }
+
   private onResize = (): void => {
     if (this.disposed) return;
     const w = this.options.container.clientWidth || window.innerWidth;
@@ -1232,27 +1338,104 @@ export class JetSkiRaceEngine {
   };
 
   private readLocalInput(dt: number): CraftInput {
-    const fwd = this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : this.touchInput.throttle;
-    const brk = this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : this.touchInput.brake;
-    const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0;
-    const right = this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0;
-    const rawSteer = left || right ? right - left : this.touchInput.steer;
-    const steerRate = rawSteer === 0 ? 10 : 7.2;
+    this.touchBoostLatchTimer = Math.max(0, this.touchBoostLatchTimer - dt);
+
+    // 1. Keyboard inputs
+    const kbFwd = this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0;
+    const kbBrk = this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0;
+    const kbLeft = this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0;
+    const kbRight = this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0;
+    const kbSteer = kbRight - kbLeft;
+    let kbPitch = 0;
+    if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) kbPitch = -1;
+    if (this.keys.has('KeyQ')) kbPitch = 1;
+    const kbBoost = this.keys.has('Space') || this.keys.has('KeyE');
+
+    // 2. PC Gamepad inputs (Xbox / DualSense / Switch Pro / Standard XInput)
+    const gp = this.getActiveGamepad();
+    let gpFwd = 0;
+    let gpBrk = 0;
+    let gpSteer = 0;
+    let gpPitch = 0;
+    let gpBoost = false;
+    let usingAnalogSteer = false;
+
+    if (gp) {
+      // Analog Right Trigger (buttons[7]) or A/Cross (buttons[0]) for throttle
+      const rt = gp.buttons[7]?.value ?? 0;
+      const btnA = gp.buttons[0]?.pressed ? 1 : 0;
+      gpFwd = Math.max(rt > 0.05 ? rt : 0, btnA);
+
+      // Analog Left Trigger (buttons[6]) or B/Circle (buttons[1]) for brake
+      const lt = gp.buttons[6]?.value ?? 0;
+      const btnB = gp.buttons[1]?.pressed ? 1 : 0;
+      gpBrk = Math.max(lt > 0.05 ? lt : 0, btnB);
+
+      // Left Stick X (curved deadzone) or D-pad Left/Right for steering
+      const rawAxisX = gp.axes[0] ?? 0;
+      const dzX = 0.12;
+      if (Math.abs(rawAxisX) > dzX) {
+        const norm = (Math.abs(rawAxisX) - dzX) / (1 - dzX);
+        gpSteer = Math.sign(rawAxisX) * Math.pow(Math.min(1, norm), 1.35);
+        usingAnalogSteer = true;
+      } else {
+        const dLeft = gp.buttons[14]?.pressed ? 1 : 0;
+        const dRight = gp.buttons[15]?.pressed ? 1 : 0;
+        if (dLeft || dRight) gpSteer = dRight - dLeft;
+      }
+
+      // Left Stick Y or LB (buttons[4]) for wave tuck / launch trim
+      const rawAxisY = gp.axes[1] ?? 0;
+      if (gp.buttons[4]?.pressed || rawAxisY < -0.26) {
+        gpPitch = -1;
+      } else if (rawAxisY > 0.26) {
+        gpPitch = 1;
+      }
+
+      // RB (buttons[5]), X/Square (buttons[2]), or Y/Triangle (buttons[3]) for Boost & Mid-Air Stunts
+      gpBoost = Boolean(
+        gp.buttons[5]?.pressed || gp.buttons[2]?.pressed || gp.buttons[3]?.pressed
+      );
+
+      if (gpFwd > 0.05 || gpBrk > 0.05 || Math.abs(gpSteer) > 0.05 || gpBoost) {
+        this.audio.unlock();
+      }
+    }
+
+    // 3. Touch inputs (supports Auto-Gas + analog steering slider + one-tap latched boost)
+    const brk = Math.max(kbBrk, gpBrk, this.touchInput.brake);
+    const touchFwd = this.touchInput.autoGas
+      ? brk > 0.15
+        ? 0
+        : 1
+      : this.touchInput.throttle;
+    const fwd = Math.max(kbFwd, gpFwd, touchFwd);
+
+    let rawSteer = 0;
+    if (kbSteer !== 0) {
+      rawSteer = kbSteer;
+    } else if (gpSteer !== 0) {
+      rawSteer = gpSteer;
+    } else if (this.touchInput.steer !== 0) {
+      rawSteer = this.touchInput.steer;
+      usingAnalogSteer = true;
+    }
+
+    // Analog stick & touch slider respond snappily; digital keys ease smoothly
+    const steerRate = usingAnalogSteer ? 18 : rawSteer === 0 ? 10 : 7.2;
     this.smoothSteer = THREE.MathUtils.damp(this.smoothSteer, rawSteer, steerRate, dt);
 
-    // Shift = tuck forward to cut chop; Q = lean back to launch wave crests
-    let pitchTrim = 0;
-    if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) pitchTrim = -1;
-    if (this.keys.has('KeyQ')) pitchTrim = 1;
+    const pitchTrim = kbPitch !== 0 ? kbPitch : gpPitch !== 0 ? gpPitch : this.touchInput.pitchTrim;
+    const boostPressed =
+      kbBoost || gpBoost || this.touchInput.boost || this.touchBoostLatchTimer > 0;
 
-    const space = this.keys.has('Space') || this.keys.has('KeyE');
     return {
       throttle: fwd,
       brake: brk,
       steer: this.smoothSteer,
       pitchTrim,
-      boost: space || this.touchInput.boost,
-      trick: space || this.touchInput.trick,
+      boost: boostPressed,
+      trick: boostPressed || this.touchInput.trick,
     };
   }
 
@@ -1322,13 +1505,13 @@ export class JetSkiRaceEngine {
               kind: 'hit',
             };
             this.buoyBannerTimer = 1.25;
-            // Flash the whole neon arrow buoy emerald green on a clean pass
+            // Turn the neon arrow buoy steady emerald green on a clean pass
             const bVis = this.buoys[state.nextBuoyIndex];
             if (bVis) {
               bVis.cleared = true;
               bVis.arrowMat.color.setHex(0x34d399);
               bVis.arrowMat.emissive.setHex(0x10b981);
-              bVis.arrowMat.emissiveIntensity = 2.2;
+              bVis.arrowMat.emissiveIntensity = 1.15;
               bVis.haloMat.color.setHex(0x34d399);
               bVis.haloMat.emissive.setHex(0x10b981);
             }
@@ -1392,7 +1575,7 @@ export class JetSkiRaceEngine {
             const isRight = b.side === 'right';
             b.arrowMat.color.setHex(isRight ? 0xff3b4e : 0xffe600);
             b.arrowMat.emissive.setHex(isRight ? 0xff1e38 : 0xffd000);
-            b.arrowMat.emissiveIntensity = 1.45;
+            b.arrowMat.emissiveIntensity = 0.95;
             b.haloMat.color.setHex(isRight ? 0xff3b4e : 0xffe600);
             b.haloMat.emissive.setHex(isRight ? 0xff1e38 : 0xffd000);
           });
@@ -1427,9 +1610,10 @@ export class JetSkiRaceEngine {
     rig.helmetGroup.rotation.z = st.riderLean * 0.35;
 
     const glowMat = rig.boostGlow.material as THREE.MeshBasicMaterial;
-    glowMat.opacity = st.boostTimer > 0 ? 0.85 : Math.max(0, (st.throttleVisual - 0.5) * 0.3);
-    const scalePulse = st.boostTimer > 0 ? 1.35 + Math.sin(this.waveClock * 26) * 0.2 : 0.7;
-    rig.boostGlow.scale.set(1, 1, scalePulse);
+    glowMat.opacity = st.boostTimer > 0 ? 0.62 : Math.max(0, (st.throttleVisual - 0.5) * 0.25);
+    // Smooth, steady exhaust plume (no rapid flashing/strobing)
+    const scaleLen = st.boostTimer > 0 ? 1.32 : 0.72;
+    rig.boostGlow.scale.set(1, 1, scaleLen);
   }
 
   private emitWakeAndSpray(st: CraftPhysicsState, dt: number): void {
@@ -1555,7 +1739,7 @@ export class JetSkiRaceEngine {
     const hype = this.phase === 'countdown' ? 1.0 : this.phase === 'finished' ? 1.3 : 0.35;
     this.decor?.update(this.waveClock, dt, this.localState.x, this.localState.z, hype);
 
-    // 2. Float all big neon arrow buoys on live Gerstner waves & pulse the next 3 upcoming targets
+    // 2. Float all big neon arrow buoys on live Gerstner waves with steady, glare-free visibility
     const nextIdx = this.localState.nextBuoyIndex;
     for (let i = 0; i < this.buoys.length; i++) {
       const b = this.buoys[i];
@@ -1568,24 +1752,22 @@ export class JetSkiRaceEngine {
       const showBeam = ahead === 0;
       b.beam.visible = showBeam;
       if (showBeam) {
-        (b.beam.material as THREE.MeshBasicMaterial).opacity =
-          0.16 + 0.07 * Math.sin(this.waveClock * 4.2);
+        (b.beam.material as THREE.MeshBasicMaterial).opacity = 0.13;
       }
 
       if (ahead === 0) {
-        const pulse = 1.28 + Math.sin(this.waveClock * 6.0) * 0.08;
-        b.arrowGroup.scale.setScalar(pulse);
-        b.arrowGroup.position.y = 3.85 + Math.sin(this.waveClock * 5.2) * 0.42;
-        if (!b.cleared) b.arrowMat.emissiveIntensity = 2.15 + Math.sin(this.waveClock * 6.0) * 0.35;
+        b.arrowGroup.scale.setScalar(1.26);
+        b.arrowGroup.position.y = 3.75 + Math.sin(this.waveClock * 1.4) * 0.2;
+        if (!b.cleared) b.arrowMat.emissiveIntensity = 1.15;
       } else if (ahead === 1 || ahead === 2) {
         const sc = ahead === 1 ? 1.12 : 1.02;
         b.arrowGroup.scale.setScalar(sc);
-        b.arrowGroup.position.y = 3.45 + Math.sin(this.waveClock * 4.5 - ahead * 0.9) * 0.25;
-        if (!b.cleared) b.arrowMat.emissiveIntensity = ahead === 1 ? 1.75 : 1.55;
+        b.arrowGroup.position.y = 3.4 + Math.sin(this.waveClock * 1.2 - ahead * 0.9) * 0.14;
+        if (!b.cleared) b.arrowMat.emissiveIntensity = ahead === 1 ? 0.92 : 0.8;
       } else {
         b.arrowGroup.scale.setScalar(0.95);
-        b.arrowGroup.position.y = 3.15 + Math.sin(this.waveClock * 3.0 + i * 0.7) * 0.14;
-        if (!b.cleared) b.arrowMat.emissiveIntensity = 1.25;
+        b.arrowGroup.position.y = 3.15 + Math.sin(this.waveClock * 1.0 + i * 0.7) * 0.1;
+        if (!b.cleared) b.arrowMat.emissiveIntensity = 0.68;
       }
     }
 
@@ -1678,16 +1860,15 @@ export class JetSkiRaceEngine {
     this.camYaw += yawDiff * (1 - Math.exp(-4.5 * dt));
     this.camBaseY = THREE.MathUtils.damp(this.camBaseY, Math.max(0, st.y), 3.0, dt);
 
-    // Subtle impact shake on heavy wave/ramp landings
+    // Smooth single-stroke suspension dip on heavy wave/ramp landings (no high-frequency camera jitter)
     if (st.splashIntensity > 0.35) {
       this.camShake = Math.max(this.camShake, Math.min(0.4, st.splashIntensity * 0.32));
     }
-    this.camShake = Math.max(0, this.camShake - dt * 1.6);
-    const shakeX = this.camShake > 0.005 ? Math.sin(this.waveClock * 42) * this.camShake * 0.45 : 0;
-    const shakeY = this.camShake > 0.005 ? Math.cos(this.waveClock * 51) * this.camShake * 0.35 : 0;
+    this.camShake = THREE.MathUtils.damp(this.camShake, 0, 7.5, dt);
+    const landingDip = -this.camShake * 0.32;
 
     if (this.cameraMode === 'cockpit') {
-      _camTargetPos.set(st.x + fwdX * 0.25 + shakeX * 0.4, st.y + 1.55 + shakeY * 0.4, st.z + fwdZ * 0.25);
+      _camTargetPos.set(st.x + fwdX * 0.25, st.y + 1.55 + landingDip * 0.35, st.z + fwdZ * 0.25);
       _camLookAt.set(st.x + fwdX * 18, st.y + 1.15 - st.pitch * 6, st.z + fwdZ * 18);
       this.camera.position.lerp(_camTargetPos, 1 - Math.exp(-22 * dt));
       _camCurrentLook.lerp(_camLookAt, 1 - Math.exp(-18 * dt));
@@ -1697,8 +1878,8 @@ export class JetSkiRaceEngine {
       const dist = this.cameraMode === 'action' ? 6.4 : 8.6;
       const height = this.cameraMode === 'action' ? 2.75 : 3.65;
       _camTargetPos.set(
-        st.x - camFwdX * dist + shakeX,
-        Math.max(this.camBaseY + height + shakeY, 2.2),
+        st.x - camFwdX * dist,
+        Math.max(this.camBaseY + height + landingDip, 2.2),
         st.z - camFwdZ * dist
       );
       _camLookAt.set(
@@ -1882,6 +2063,8 @@ export class JetSkiRaceEngine {
       wrongWay,
       cameraMode: this.cameraMode,
       muted: this.audio.isMuted(),
+      gamepadConnected: this.gamepadConnected,
+      gamepadName: this.gamepadName,
       minimapRacers,
       results: standings,
     });
@@ -1911,6 +2094,9 @@ export class JetSkiRaceEngine {
     const rawDt = (now - this.lastFrameTs) / 1000;
     this.lastFrameTs = now;
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
+
+    // Poll controller Start/Camera buttons even while paused so Start can unpause seamlessly
+    this.pollGamepadActions();
 
     if (!this.paused) {
       if (this.stuntBannerTimer > 0) {
@@ -2014,12 +2200,23 @@ export class JetSkiRaceEngine {
         }
       }
 
-      if (boostTriggered) this.audio.playBoost();
-      if (maxSplash > 0.45) this.audio.playSplash(maxSplash);
+      if (boostTriggered) {
+        this.touchBoostLatchTimer = 0;
+        this.audio.playBoost();
+        this.triggerRumble(0.55, 0.35, 220);
+      }
+      if (maxSplash > 0.45) {
+        this.audio.playSplash(maxSplash);
+        if (maxSplash > 0.55) {
+          this.triggerRumble(Math.min(0.6, maxSplash * 0.5), 0.25, 130);
+        }
+      }
       if (stuntCompleted) {
+        this.touchBoostLatchTimer = 0;
         this.stuntBanner = stuntCompleted;
         this.stuntBannerTimer = 1.8;
         this.audio.playBuoyPass(5);
+        this.triggerRumble(0.4, 0.5, 160);
       }
 
       if (this.phase === 'racing') {
@@ -2110,6 +2307,8 @@ export class JetSkiRaceEngine {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('gamepadconnected', this.onGamepadChange);
+    window.removeEventListener('gamepaddisconnected', this.onGamepadChange);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
 
     this.audio.dispose();

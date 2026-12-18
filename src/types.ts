@@ -179,6 +179,8 @@ export interface RaceTelemetry {
   wrongWay: boolean;
   cameraMode: 'chase' | 'action' | 'cockpit';
   muted: boolean;
+  gamepadConnected: boolean;
+  gamepadName: string | null;
   minimapRacers: { id: string; x: number; z: number; isLocal: boolean; color: string }[];
   results: RaceFinishEntry[];
 }

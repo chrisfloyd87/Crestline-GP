@@ -433,8 +433,8 @@ export function buildWatercraftRig(
     new THREE.MeshStandardMaterial({
       color: 0x7dd3fc,
       emissive: 0x38bdf8,
-      emissiveIntensity: 1.9,
-      roughness: 0.2,
+      emissiveIntensity: 0.9,
+      roughness: 0.25,
       transparent: isGhost,
       opacity: isGhost ? ghostOpacity : 1,
     })
@@ -444,8 +444,8 @@ export function buildWatercraftRig(
     new THREE.MeshStandardMaterial({
       color: 0xff6b6b,
       emissive: 0xef4444,
-      emissiveIntensity: 1.8,
-      roughness: 0.2,
+      emissiveIntensity: 0.85,
+      roughness: 0.25,
       transparent: isGhost,
       opacity: isGhost ? ghostOpacity : 1,
     })
@@ -456,8 +456,8 @@ export function buildWatercraftRig(
       map: dashTex,
       emissiveMap: dashTex,
       emissive: 0xffffff,
-      emissiveIntensity: 0.95,
-      roughness: 0.2,
+      emissiveIntensity: 0.65,
+      roughness: 0.25,
       transparent: isGhost,
       opacity: isGhost ? ghostOpacity : 1,
     })

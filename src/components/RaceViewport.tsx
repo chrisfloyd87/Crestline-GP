@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Flag,
+  Gamepad2,
   Pause,
   Play,
   RefreshCw,
@@ -59,6 +60,12 @@ const ORDINAL = (n: number) => {
   return `${n}TH`;
 };
 
+function detectTouchLayout(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarse = window.matchMedia?.('(pointer: coarse)')?.matches ?? false;
+  return coarse || window.innerWidth < 768;
+}
+
 export const RaceViewport: React.FC<RaceViewportProps> = ({
   trackId,
   mode,
@@ -112,6 +119,8 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
     wrongWay: false,
     cameraMode: 'chase',
     muted: false,
+    gamepadConnected: false,
+    gamepadName: null,
     minimapRacers: [],
     results: [],
   });
@@ -122,6 +131,46 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
   const [savingRecord, setSavingRecord] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [retryKey, setRetryKey] = useState(0);
+
+  // Mobile / tablet touch controls state
+  const [isTouchUi, setIsTouchUi] = useState<boolean>(detectTouchLayout);
+  const [autoGas, setAutoGas] = useState<boolean>(true);
+  const [steerUiValue, setSteerUiValue] = useState<number>(0);
+  const [tuckPressed, setTuckPressed] = useState<boolean>(false);
+  const [brakePressed, setBrakePressed] = useState<boolean>(false);
+  const [manualGasPressed, setManualGasPressed] = useState<boolean>(false);
+  const steerPadRef = useRef<HTMLDivElement | null>(null);
+  const steerPointerIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const updateTouchMode = () => setIsTouchUi(detectTouchLayout());
+    window.addEventListener('resize', updateTouchMode);
+    const mq = window.matchMedia?.('(pointer: coarse)');
+    mq?.addEventListener?.('change', updateTouchMode);
+    return () => {
+      window.removeEventListener('resize', updateTouchMode);
+      mq?.removeEventListener?.('change', updateTouchMode);
+    };
+  }, []);
+
+  // Keep Auto-Gas synchronized with the engine (only active when mobile touch UI is active)
+  useEffect(() => {
+    engineRef.current?.setTouchControl({
+      autoGas: isTouchUi && autoGas,
+      ...(isTouchUi && autoGas ? { throttle: 0 } : {}),
+    });
+  }, [isTouchUi, autoGas]);
+
+  const togglePause = () => {
+    setPaused((prev) => {
+      const next = !prev;
+      engineRef.current?.setPaused(next);
+      return next;
+    });
+  };
+
+  const togglePauseRef = useRef(togglePause);
+  togglePauseRef.current = togglePause;
 
   // Mount WebGL racing engine once per race session (or on manual retry)
   useEffect(() => {
@@ -153,8 +202,14 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
         onSendNetworkState: (pkt) => {
           onSendRef.current?.(pkt);
         },
+        onTogglePause: () => {
+          togglePauseRef.current();
+        },
       });
       engineRef.current = engine;
+      if (detectTouchLayout() && autoGas) {
+        engine.setTouchControl({ autoGas: true });
+      }
     } catch (err) {
       engineRef.current = null;
       const detail = err instanceof Error ? err.message : 'Unable to initialize WebGL context.';
@@ -177,11 +232,7 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
 
     const handleGlobalKey = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
-        setPaused((prev) => {
-          const next = !prev;
-          engine?.setPaused(next);
-          return next;
-        });
+        togglePauseRef.current();
       } else if (e.code === 'KeyH') {
         setDockCollapsed((prev) => !prev);
       }
@@ -198,12 +249,23 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trackId, mode, lapsOverride, retryKey]);
 
-  const togglePause = () => {
-    setPaused((prev) => {
-      const next = !prev;
-      engineRef.current?.setPaused(next);
-      return next;
-    });
+  const updateSteerFromClientX = (clientX: number) => {
+    const el = steerPadRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const center = rect.left + rect.width * 0.5;
+    const half = Math.max(1, rect.width * 0.44);
+    const raw = Math.max(-1, Math.min(1, (clientX - center) / half));
+    // Gentle center deadzone for straight-line stability
+    const val = Math.abs(raw) < 0.08 ? 0 : raw;
+    setSteerUiValue(val);
+    engineRef.current?.setTouchControl({ steer: val });
+  };
+
+  const resetSteerPad = () => {
+    steerPointerIdRef.current = null;
+    setSteerUiValue(0);
+    engineRef.current?.setTouchControl({ steer: 0 });
   };
 
   // Precompute normalized SVG path for live course minimap
@@ -439,141 +501,372 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
         )}
       </div>
 
-      {/* Collapsible Bottom Telemetry & Control Dock (Zero Center Occlusion) */}
-      <div
-        className={`fixed bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center transition-transform duration-200 ${
-          dockCollapsed ? 'translate-y-[calc(100%-24px)]' : 'translate-y-0'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => setDockCollapsed((v) => !v)}
-          className="mb-1.5 px-3 py-0.5 text-[11px] font-medium text-slate-300 bg-[#09131c]/85 border border-white/15 rounded-md hover:text-white transition-colors flex items-center gap-1 cursor-pointer"
+      {/* Desktop Collapsible Bottom Telemetry & Control Dock (Hidden on compact Touch UI to prevent overlap) */}
+      {!isTouchUi && (
+        <div
+          className={`fixed bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center transition-transform duration-200 ${
+            dockCollapsed ? 'translate-y-[calc(100%-24px)]' : 'translate-y-0'
+          }`}
         >
-          {dockCollapsed ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          <span>{dockCollapsed ? 'Show HUD (H)' : 'Hide HUD (H)'}</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setDockCollapsed((v) => !v)}
+            className="mb-1.5 px-3 py-0.5 text-[11px] font-medium text-slate-300 bg-[#09131c]/85 border border-white/15 rounded-md hover:text-white transition-colors flex items-center gap-1 cursor-pointer"
+          >
+            {dockCollapsed ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            <span>{dockCollapsed ? 'Show HUD (H)' : 'Hide HUD (H)'}</span>
+          </button>
 
-        <div className="bg-[#09131c]/85 border border-white/15 rounded-xl px-4 py-2.5 flex items-center gap-4 sm:gap-6">
-          {/* Speedometer */}
-          <div className="min-w-[82px]">
-            <div className="font-display text-2xl font-bold text-white tabular-nums leading-none">
-              {telemetry.speedKnots}
-              <span className="text-xs font-medium text-cyan-400 ml-1">KN</span>
+          <div className="bg-[#09131c]/88 border border-white/15 rounded-xl px-4 py-2.5 flex items-center gap-4 sm:gap-5">
+            {/* Speedometer */}
+            <div className="min-w-[80px]">
+              <div className="font-display text-2xl font-bold text-white tabular-nums leading-none">
+                {telemetry.speedKnots}
+                <span className="text-xs font-medium text-cyan-400 ml-1">KN</span>
+              </div>
+              <div className="text-[11px] font-mono text-slate-400 tabular-nums mt-0.5">
+                {telemetry.speedKmh} km/h
+              </div>
             </div>
-            <div className="text-[11px] font-mono text-slate-400 tabular-nums mt-0.5">
-              {telemetry.speedKmh} km/h
+
+            {/* Wave Race 64 Style 5-Bar Turbo Power Gauge */}
+            <div className="flex flex-col gap-1 min-w-[136px]">
+              <div className="flex items-center justify-between text-[11px] font-semibold">
+                <span className={telemetry.boostActive ? 'text-cyan-300' : 'text-slate-300'}>
+                  {telemetry.boostActive ? 'Turbo Boost' : telemetry.turboLevel >= 2 ? 'Boost Ready' : 'Power'}
+                </span>
+                <span className="font-mono text-amber-400 tabular-nums">{telemetry.turboLevel}/5</span>
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {[1, 2, 3, 4, 5].map((bar) => (
+                  <div
+                    key={bar}
+                    className={`h-2.5 rounded-xs transition-colors ${
+                      bar <= telemetry.turboLevel
+                        ? telemetry.boostActive
+                          ? 'bg-cyan-400'
+                          : bar === 5
+                            ? 'bg-amber-400'
+                            : 'bg-cyan-500'
+                        : 'bg-slate-800'
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+
+            {/* Discrete Action Controls */}
+            <div className="flex items-center gap-1.5 border-l border-white/10 pl-3">
+              <button
+                type="button"
+                onClick={() => engineRef.current?.cycleCamera()}
+                title="Switch Camera (C / Controller Back)"
+                className="p-2 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer"
+              >
+                <Camera className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.toggleMute()}
+                title="Toggle Audio (M)"
+                className="p-2 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer"
+              >
+                {telemetry.muted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={togglePause}
+                title="Pause (Esc / Controller Start)"
+                className="p-2 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer"
+              >
+                {paused ? <Play className="w-4 h-4 text-amber-400" /> : <Pause className="w-4 h-4" />}
+              </button>
+            </div>
+
+            {/* Active PC Gamepad Badge or Keyboard Controls Reference */}
+            <div className="hidden lg:flex items-center gap-2 text-[11px] text-slate-400 border-l border-white/10 pl-3 whitespace-nowrap">
+              {telemetry.gamepadConnected ? (
+                <>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 font-semibold">
+                    <Gamepad2 className="w-3.5 h-3.5" />
+                    <span>{telemetry.gamepadName ?? 'Controller'}</span>
+                  </span>
+                  <span>L-Stick Steer</span>
+                  <span aria-hidden="true">·</span>
+                  <span>RT Gas</span>
+                  <span aria-hidden="true">·</span>
+                  <span>LT Brake</span>
+                  <span aria-hidden="true">·</span>
+                  <span>RB/X Boost</span>
+                </>
+              ) : (
+                <>
+                  <span>WASD / Arrows</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Space Boost/Stunt</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Shift Tuck</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 text-slate-300">
+                    <Gamepad2 className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Gamepad Ready</span>
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Redesigned Mobile / Tablet Touch Controls Overlay (Auto-Gas + Analog Steer Slider + One-Tap Boost/Stunt) */}
+      {isTouchUi && telemetry.phase !== 'finished' && (
+        <>
+          {/* Compact Single-Line Bottom-Center Speed & Quick Action Bar */}
+          <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-20 pointer-events-auto">
+            <div className="h-10 bg-[#09131c]/90 border border-white/15 rounded-xl px-3 flex items-center gap-2 whitespace-nowrap shadow-lg">
+              <div className="pr-2 border-r border-white/10 flex items-baseline gap-0.5">
+                <span className="font-display text-base font-bold text-white tabular-nums leading-none">
+                  {telemetry.speedKnots}
+                </span>
+                <span className="text-[10px] font-semibold text-cyan-400">KN</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAutoGas((v) => !v)}
+                className={`px-2 py-1 rounded-md text-[10px] font-bold tracking-wide border whitespace-nowrap transition-colors ${
+                  autoGas
+                    ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-300'
+                    : 'bg-slate-800/90 border-white/15 text-slate-300'
+                }`}
+              >
+                AUTO GAS {autoGas ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.cycleCamera()}
+                aria-label="Switch Camera"
+                className="p-1.5 rounded-lg bg-slate-800/90 text-slate-200"
+              >
+                <Camera className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.toggleMute()}
+                aria-label="Toggle Audio"
+                className="p-1.5 rounded-lg bg-slate-800/90 text-slate-200"
+              >
+                {telemetry.muted ? <VolumeX className="w-3.5 h-3.5 text-slate-400" /> : <Volume2 className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={togglePause}
+                aria-label="Pause Race"
+                className="p-1.5 rounded-lg bg-slate-800/90 text-slate-200"
+              >
+                {paused ? <Play className="w-3.5 h-3.5 text-amber-400" /> : <Pause className="w-3.5 h-3.5" />}
+              </button>
             </div>
           </div>
 
-          {/* Wave Race 64 Style 5-Bar Turbo Power Gauge */}
-          <div className="flex flex-col gap-1 min-w-[140px]">
-            <div className="flex items-center justify-between text-[11px] font-semibold">
-              <span className={telemetry.boostActive ? 'text-cyan-300' : 'text-slate-300'}>
-                {telemetry.boostActive ? 'Turbo Boost' : 'Power'}
+          {/* Bottom-Left: Continuous Analog Steering Thumb-Slider */}
+          <div className="fixed bottom-16 left-3 sm:left-4 z-20 pointer-events-auto">
+            <div
+              ref={steerPadRef}
+              role="slider"
+              aria-label="Steering Pad"
+              aria-valuemin={-100}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(steerUiValue * 100)}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                steerPointerIdRef.current = e.pointerId;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                updateSteerFromClientX(e.clientX);
+              }}
+              onPointerMove={(e) => {
+                if (steerPointerIdRef.current !== e.pointerId) return;
+                e.preventDefault();
+                updateSteerFromClientX(e.clientX);
+              }}
+              onPointerUp={(e) => {
+                if (steerPointerIdRef.current !== e.pointerId) return;
+                resetSteerPad();
+              }}
+              onPointerCancel={resetSteerPad}
+              onLostPointerCapture={resetSteerPad}
+              className="relative w-36 sm:w-44 h-16 rounded-2xl bg-[#09131c]/82 border border-white/20 shadow-lg touch-none select-none flex items-center justify-between px-3 overflow-hidden"
+            >
+              {/* Center track groove */}
+              <div className="absolute inset-x-3.5 top-1/2 -translate-y-1/2 h-1.5 rounded-full bg-white/10 pointer-events-none" />
+              <ArrowLeft
+                className={`w-4 h-4 relative z-10 transition-colors ${
+                  steerUiValue < -0.1 ? 'text-cyan-300' : 'text-slate-400'
+                }`}
+              />
+              <span className="text-[9px] font-semibold tracking-wider text-slate-500 uppercase relative z-10">
+                Steer
               </span>
-              <span className="font-mono text-amber-400 tabular-nums">{telemetry.turboLevel}/5</span>
+              <ArrowRight
+                className={`w-4 h-4 relative z-10 transition-colors ${
+                  steerUiValue > 0.1 ? 'text-cyan-300' : 'text-slate-400'
+                }`}
+              />
+              {/* Live analog thumb puck */}
+              <div
+                style={{ left: `${50 + steerUiValue * 34}%` }}
+                className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-9 h-9 rounded-xl bg-cyan-400/25 border-2 border-cyan-300/80 shadow-sm transition-[left] duration-75"
+              />
             </div>
-            <div className="grid grid-cols-5 gap-1">
-              {[1, 2, 3, 4, 5].map((bar) => (
-                <div
-                  key={bar}
-                  className={`h-2.5 rounded-xs transition-colors ${
-                    bar <= telemetry.turboLevel
-                      ? telemetry.boostActive
-                        ? 'bg-cyan-400'
-                        : bar === 5
-                          ? 'bg-amber-400'
-                          : 'bg-cyan-500'
-                      : 'bg-slate-800'
+          </div>
+
+          {/* Bottom-Right: Right-Thumb Boost/Stunt Hub + Brake/Tuck (+ Manual Gas when Auto-Gas is OFF) */}
+          <div className="fixed bottom-16 right-3 sm:right-4 z-20 flex items-end gap-2 pointer-events-auto">
+            {/* Secondary stack: Wave Tuck & Brake (plus Gas pedal when Auto-Gas is disabled) */}
+            <div className="flex flex-col gap-1.5">
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  setTuckPressed(true);
+                  engineRef.current?.setTouchControl({ pitchTrim: -1 });
+                }}
+                onPointerUp={() => {
+                  setTuckPressed(false);
+                  engineRef.current?.setTouchControl({ pitchTrim: 0 });
+                }}
+                onPointerCancel={() => {
+                  setTuckPressed(false);
+                  engineRef.current?.setTouchControl({ pitchTrim: 0 });
+                }}
+                onPointerLeave={() => {
+                  setTuckPressed(false);
+                  engineRef.current?.setTouchControl({ pitchTrim: 0 });
+                }}
+                className={`w-14 h-9 rounded-xl border text-[10px] font-display font-bold tracking-wide touch-none select-none transition-colors ${
+                  tuckPressed
+                    ? 'bg-cyan-500/90 border-cyan-200 text-slate-950'
+                    : 'bg-[#09131c]/82 border-white/20 text-slate-200'
+                }`}
+              >
+                TUCK
+              </button>
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  setBrakePressed(true);
+                  engineRef.current?.setTouchControl({ brake: 1 });
+                }}
+                onPointerUp={() => {
+                  setBrakePressed(false);
+                  engineRef.current?.setTouchControl({ brake: 0 });
+                }}
+                onPointerCancel={() => {
+                  setBrakePressed(false);
+                  engineRef.current?.setTouchControl({ brake: 0 });
+                }}
+                onPointerLeave={() => {
+                  setBrakePressed(false);
+                  engineRef.current?.setTouchControl({ brake: 0 });
+                }}
+                className={`w-14 h-10 rounded-xl border text-[10px] font-display font-bold tracking-wide touch-none select-none transition-colors ${
+                  brakePressed
+                    ? 'bg-rose-500 border-rose-200 text-white'
+                    : 'bg-[#09131c]/82 border-white/20 text-rose-300'
+                }`}
+              >
+                BRAKE
+              </button>
+              {!autoGas && (
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    setManualGasPressed(true);
+                    engineRef.current?.setTouchControl({ throttle: 1 });
+                  }}
+                  onPointerUp={() => {
+                    setManualGasPressed(false);
+                    engineRef.current?.setTouchControl({ throttle: 0 });
+                  }}
+                  onPointerCancel={() => {
+                    setManualGasPressed(false);
+                    engineRef.current?.setTouchControl({ throttle: 0 });
+                  }}
+                  onPointerLeave={() => {
+                    setManualGasPressed(false);
+                    engineRef.current?.setTouchControl({ throttle: 0 });
+                  }}
+                  className={`w-14 h-11 rounded-xl border text-xs font-display font-bold tracking-wide touch-none select-none transition-colors ${
+                    manualGasPressed
+                      ? 'bg-emerald-400 border-emerald-200 text-slate-950'
+                      : 'bg-cyan-500/85 border-cyan-300/50 text-slate-950'
                   }`}
-                />
-              ))}
+                >
+                  GAS
+                </button>
+              )}
             </div>
-          </div>
 
-          {/* Discrete Action Controls */}
-          <div className="flex items-center gap-1.5 border-l border-white/10 pl-3">
-            <button
-              type="button"
-              onClick={() => engineRef.current?.cycleCamera()}
-              title="Switch Camera (C)"
-              className="p-2 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer"
-            >
-              <Camera className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => engineRef.current?.toggleMute()}
-              title="Toggle Audio (M)"
-              className="p-2 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer"
-            >
-              {telemetry.muted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={togglePause}
-              title="Pause (Esc)"
-              className="p-2 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer"
-            >
-              {paused ? <Play className="w-4 h-4 text-amber-400" /> : <Pause className="w-4 h-4" />}
-            </button>
-          </div>
+            {/* Primary One-Tap Context-Aware BOOST / STUNT Button with Integrated 5-Bar Power Gauge */}
+            {(() => {
+              const canBoost = telemetry.turboLevel >= 2 && !telemetry.boostActive && !telemetry.airborne;
+              const isStunt = telemetry.airborne;
+              const isBoosting = telemetry.boostActive;
+              const btnStyle = isStunt
+                ? 'bg-cyan-400 border-cyan-200 text-slate-950 shadow-lg shadow-cyan-500/25'
+                : isBoosting
+                  ? 'bg-sky-400 border-sky-200 text-slate-950 shadow-lg shadow-sky-500/25'
+                  : canBoost
+                    ? 'bg-amber-400 border-amber-200 text-slate-950 shadow-lg shadow-amber-500/25'
+                    : 'bg-[#09131c]/88 border-white/20 text-slate-300';
 
-          {/* Desktop Controls Reference */}
-          <div className="hidden lg:flex items-center gap-2 text-[11px] text-slate-400 border-l border-white/10 pl-3 whitespace-nowrap">
-            <span>WASD / Arrows Steer</span>
-            <span aria-hidden="true">·</span>
-            <span>Space Boost & Stunt</span>
-            <span aria-hidden="true">·</span>
-            <span>Shift Tuck</span>
-          </div>
-        </div>
-      </div>
+              const label = isStunt ? 'STUNT' : isBoosting ? 'BOOSTING' : 'BOOST';
+              const sublabel = isStunt
+                ? 'TAP MID-AIR'
+                : isBoosting
+                  ? 'ACTIVE'
+                  : canBoost
+                    ? 'TAP READY'
+                    : `${telemetry.turboLevel}/2 BARS`;
 
-      {/* Touch Controls Overlay for Mobile / Tablet */}
-      <div className="md:hidden fixed bottom-24 left-4 right-4 z-20 flex items-end justify-between pointer-events-none">
-        <div className="flex gap-2 pointer-events-auto">
-          <button
-            type="button"
-            onPointerDown={() => engineRef.current?.setTouchControl({ steer: -1 })}
-            onPointerUp={() => engineRef.current?.setTouchControl({ steer: 0 })}
-            onPointerLeave={() => engineRef.current?.setTouchControl({ steer: 0 })}
-            className="w-14 h-14 rounded-xl bg-[#09131c]/80 border border-white/20 flex items-center justify-center text-white active:bg-cyan-600"
-          >
-            <ArrowLeft className="w-6 h-6" />
-          </button>
-          <button
-            type="button"
-            onPointerDown={() => engineRef.current?.setTouchControl({ steer: 1 })}
-            onPointerUp={() => engineRef.current?.setTouchControl({ steer: 0 })}
-            onPointerLeave={() => engineRef.current?.setTouchControl({ steer: 0 })}
-            className="w-14 h-14 rounded-xl bg-[#09131c]/80 border border-white/20 flex items-center justify-center text-white active:bg-cyan-600"
-          >
-            <ArrowRight className="w-6 h-6" />
-          </button>
-        </div>
-        <div className="flex gap-2 pointer-events-auto">
-          <button
-            type="button"
-            onPointerDown={() => engineRef.current?.setTouchControl({ boost: true, trick: true })}
-            onPointerUp={() => engineRef.current?.setTouchControl({ boost: false, trick: false })}
-            onPointerLeave={() => engineRef.current?.setTouchControl({ boost: false, trick: false })}
-            className="w-14 h-14 rounded-xl bg-amber-500/90 border border-amber-300/40 flex items-center justify-center text-slate-950 font-bold"
-          >
-            <Zap className="w-6 h-6" />
-          </button>
-          <button
-            type="button"
-            onPointerDown={() => engineRef.current?.setTouchControl({ throttle: 1 })}
-            onPointerUp={() => engineRef.current?.setTouchControl({ throttle: 0 })}
-            onPointerLeave={() => engineRef.current?.setTouchControl({ throttle: 0 })}
-            className="px-5 h-14 rounded-xl bg-cyan-500/90 border border-cyan-300/40 flex items-center justify-center text-slate-950 font-display font-bold text-sm"
-          >
-            GAS
-          </button>
-        </div>
-      </div>
+              return (
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    engineRef.current?.triggerTouchBoostOrStunt();
+                  }}
+                  className={`w-[88px] h-[88px] rounded-2xl border-2 flex flex-col items-center justify-between py-2 px-1.5 touch-none select-none active:scale-95 transition-all ${btnStyle}`}
+                >
+                  <Zap className="w-5 h-5 shrink-0" />
+                  <div className="text-center leading-tight">
+                    <div className="font-display text-sm font-extrabold tracking-wide">{label}</div>
+                    <div className="text-[9px] font-bold opacity-85">{sublabel}</div>
+                  </div>
+                  {/* Built-in 5-bar Turbo charge strip */}
+                  <div className="w-full grid grid-cols-5 gap-0.5 px-1">
+                    {[1, 2, 3, 4, 5].map((bar) => (
+                      <span
+                        key={bar}
+                        className={`h-1.5 rounded-xs ${
+                          bar <= telemetry.turboLevel
+                            ? canBoost || isBoosting || isStunt
+                              ? 'bg-slate-950/80'
+                              : 'bg-cyan-400'
+                            : canBoost || isBoosting || isStunt
+                              ? 'bg-slate-950/20'
+                              : 'bg-slate-700'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                </button>
+              );
+            })()}
+          </div>
+        </>
+      )}
 
       {/* Pause Modal */}
       {paused && telemetry.phase !== 'finished' && (
@@ -585,6 +878,26 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
                 {track.name} · Lap {telemetry.lap} of {telemetry.totalLaps}
               </p>
             </div>
+
+            {/* Compact Keyboard & PC Controller Reference */}
+            <div className="rounded-lg bg-[#09131c]/85 border border-white/10 p-3 space-y-2 text-[11px] text-slate-300">
+              <div className="flex items-center justify-between text-cyan-300 font-semibold">
+                <span className="inline-flex items-center gap-1.5">
+                  <Gamepad2 className="w-3.5 h-3.5" />
+                  <span>PC Controller</span>
+                </span>
+                <span className={telemetry.gamepadConnected ? 'text-emerald-400' : 'text-slate-400'}>
+                  {telemetry.gamepadConnected ? (telemetry.gamepadName ?? 'Connected') : 'Plug & Play'}
+                </span>
+              </div>
+              <div className="text-slate-400 leading-relaxed">
+                L-Stick Steer · RT / A Gas · LT / B Brake · RB / X / Y Boost &amp; Stunt · LB / L-Up Tuck · Back Camera · Start Resume
+              </div>
+              <div className="border-t border-white/10 pt-1.5 text-slate-400">
+                <span className="text-slate-200 font-semibold">Keyboard:</span> WASD / Arrows · Space Boost · Shift Tuck · C Camera
+              </div>
+            </div>
+
             <div className="space-y-2.5">
               <button
                 type="button"

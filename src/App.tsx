@@ -566,7 +566,7 @@ export default function App() {
         <footer className="border-t border-white/10 py-6 mt-8">
           <div className="max-w-7xl mx-auto px-5 sm:px-8 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
             <span>Crestline GP · Coastal Jet Ski Racing</span>
-            <span>Controls: WASD / Arrows · Space Boost & Mid-Air Stunt · Shift Wave Tuck · C Camera</span>
+            <span>Keyboard: WASD/Arrows · Space Boost/Stunt · Shift Tuck · C Cam | Controller: L-Stick · RT Gas · LT Brake · RB/X Boost</span>
           </div>
         </footer>
 
