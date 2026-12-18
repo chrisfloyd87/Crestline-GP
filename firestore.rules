@@ -33,7 +33,7 @@ service cloud.firestore {
     }
 
     function isValidTrackId(t) {
-      return t is string && t.size() >= 1 && t.size() <= 24 && t in ['dolphin-cove', 'drake-marina', 'glacier-bay', 'typhoon-atoll'];
+      return t is string && t.size() >= 1 && t.size() <= 24 && t in ['dolphin-cove', 'drake-marina', 'glacier-bay', 'typhoon-atoll', 'amazon-basin', 'venice-canals', 'prism-reef', 'aegean-caldera'];
     }
 
     function isValidHull(h) {
@@ -99,7 +99,7 @@ service cloud.firestore {
         && data.hostName is string && data.hostName.size() >= 2 && data.hostName.size() <= 24
         && data.trackIds is list && data.trackIds.size() >= 1 && data.trackIds.size() <= 4
         && data.trackIds[0] is string
-        && data.trackIds.hasOnly(['dolphin-cove', 'drake-marina', 'glacier-bay', 'typhoon-atoll'])
+        && data.trackIds.hasOnly(['dolphin-cove', 'drake-marina', 'glacier-bay', 'typhoon-atoll', 'amazon-basin', 'venice-canals', 'prism-reef', 'aegean-caldera'])
         && data.status is string && data.status.size() >= 4 && data.status.size() <= 12 && data.status in ['open', 'active', 'completed']
         && data.maxEntries is number && data.maxEntries >= 4 && data.maxEntries <= 32
         && data.isPublic is bool && data.isPublic == true
@@ -119,7 +119,7 @@ service cloud.firestore {
         && data.totalTimeMs is number && data.totalTimeMs >= 0 && data.totalTimeMs <= 14400000
         && data.bestLapMs is number && data.bestLapMs >= 0 && data.bestLapMs <= 3600000
         && data.completedTracks is list && data.completedTracks.size() <= 4
-        && (data.completedTracks.size() == 0 || (data.completedTracks[0] is string && data.completedTracks.hasOnly(['dolphin-cove', 'drake-marina', 'glacier-bay', 'typhoon-atoll'])))
+        && (data.completedTracks.size() == 0 || (data.completedTracks[0] is string && data.completedTracks.hasOnly(['dolphin-cove', 'drake-marina', 'glacier-bay', 'typhoon-atoll', 'amazon-basin', 'venice-canals', 'prism-reef', 'aegean-caldera'])))
         && data.isPublic is bool && data.isPublic == true
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -153,7 +153,7 @@ service cloud.firestore {
 
     // --- Collection 2: Public Track Records & Personal Bests ---
     match /records/{recordId} {
-      allow get: if isValidId(recordId) && existing().isPublic == true;
+      allow get: if isValidId(recordId) && (resource == null || existing().isPublic == true);
       allow list: if existing().isPublic == true;
       allow create: if isVerified()
         && isValidId(recordId)
@@ -179,7 +179,7 @@ service cloud.firestore {
 
     // --- Collection 3: Online Racing Tournaments ---
     match /tournaments/{tournamentId} {
-      allow get: if isValidId(tournamentId) && existing().isPublic == true;
+      allow get: if isValidId(tournamentId) && (resource == null || existing().isPublic == true);
       allow list: if existing().isPublic == true;
       allow create: if isVerified()
         && isValidId(tournamentId)
@@ -205,7 +205,7 @@ service cloud.firestore {
 
       // --- Collection 4: Tournament Entries Subcollection (Master Gate Protected) ---
       match /entries/{entryUid} {
-        allow get: if isValidId(tournamentId) && isValidId(entryUid) && existing().isPublic == true;
+        allow get: if isValidId(tournamentId) && isValidId(entryUid) && (resource == null || existing().isPublic == true);
         allow list: if isValidId(tournamentId) && existing().isPublic == true;
         allow create: if isVerified()
           && isValidId(tournamentId)
