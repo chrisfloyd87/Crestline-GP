@@ -97,11 +97,11 @@ interface RemoteVisual {
 
 interface BuoyVisual {
   group: THREE.Group;
-  beaconMesh: THREE.Mesh;
   arrowGroup: THREE.Group;
   arrowMat: THREE.MeshStandardMaterial;
+  haloMat: THREE.MeshStandardMaterial;
   beam: THREE.Mesh;
-  pennant: THREE.Mesh;
+  cleared: boolean;
   side: 'left' | 'right';
   x: number;
   z: number;
@@ -276,16 +276,20 @@ export class JetSkiRaceEngine {
     this.spawnRacers();
 
     // UE5-inspired UnrealBloomPass post-processing pipeline on hardware GPUs
+    // High daytime threshold ensures sunlit water never blooms into glare, while neon arrows & lights pop cleanly
     if (!this.isSoftwareGl) {
       const composer = new EffectComposer(this.renderer);
       composer.setSize(width, height);
       composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
       composer.addPass(new RenderPass(this.scene, this.camera));
+      const bloomStrength = this.track.starrySky
+        ? (this.track.bloomStrength ?? 0.58)
+        : Math.min(0.22, (this.track.bloomStrength ?? 0.24) * 0.65);
       const bloomPass = new UnrealBloomPass(
         new THREE.Vector2(width, height),
-        this.track.bloomStrength ?? 0.3,
-        0.55,
-        this.track.starrySky ? 0.58 : 0.84
+        bloomStrength,
+        0.45,
+        this.track.starrySky ? 0.62 : 0.96
       );
       composer.addPass(bloomPass);
       composer.addPass(new OutputPass());
@@ -377,14 +381,14 @@ export class JetSkiRaceEngine {
             float n1 = sin(cUv.x * 2.1 + sin(cUv.y * 1.8)) * cos(cUv.y * 2.3 - cos(cUv.x * 1.4));
             float n2 = sin(cUv.x * 4.7 - cUv.y * 3.1) * 0.5;
             float cloud = smoothstep(0.32, 0.92, (n1 + n2) * 0.5 + 0.35) * smoothstep(0.04, 0.32, dir.y) * (1.0 - smoothstep(0.55, 0.95, dir.y));
-            vec3 cloudCol = mix(vec3(0.95, 0.97, 1.0), sunColor, 0.35);
-            sky = mix(sky, cloudCol, cloud * 0.42);
+            vec3 cloudCol = mix(vec3(0.95, 0.97, 1.0), sunColor, 0.25);
+            sky = mix(sky, cloudCol, cloud * 0.38);
 
-            // Bright solar disc & warm atmospheric scatter
+            // Soft, low-glare solar disc & gentle horizon warmth
             float sunDot = max(dot(dir, sunDir), 0.0);
-            sky += sunColor * smoothstep(0.997, 0.9994, sunDot) * 2.2;
-            sky += sunColor * pow(sunDot, 48.0) * 0.68;
-            sky += sunColor * pow(sunDot, 6.0) * 0.18;
+            sky += sunColor * smoothstep(0.9965, 0.9992, sunDot) * 0.45;
+            sky += sunColor * pow(sunDot, 54.0) * 0.22;
+            sky += sunColor * pow(sunDot, 8.0) * 0.06;
           }
 
           gl_FragColor = vec4(sky, 1.0);
@@ -403,9 +407,9 @@ export class JetSkiRaceEngine {
     pmrem.dispose();
     envDome.geometry.dispose();
 
-    // Warm key sun light that tracks the player for crisp shadows anywhere on the track
+    // Balanced key sun light that tracks the player without blowing out water highlights
     this.sunOffset.set(...this.track.sunPosition).normalize().multiplyScalar(200);
-    const sun = new THREE.DirectionalLight(this.track.sunColorHex, this.track.sunIntensity);
+    const sun = new THREE.DirectionalLight(this.track.sunColorHex, this.track.sunIntensity * 0.72);
     sun.position.copy(this.sunOffset);
     sun.castShadow = !this.isSoftwareGl;
     sun.shadow.mapSize.set(2048, 2048);
@@ -421,7 +425,7 @@ export class JetSkiRaceEngine {
     this.scene.add(sun.target);
     this.sun = sun;
 
-    const hemi = new THREE.HemisphereLight(this.track.hemiSkyHex, this.track.hemiGroundHex, 1.05);
+    const hemi = new THREE.HemisphereLight(this.track.hemiSkyHex, this.track.hemiGroundHex, 1.15);
     this.scene.add(hemi);
   }
 
@@ -440,8 +444,8 @@ export class JetSkiRaceEngine {
 
     const oceanMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(this.track.waterDeepHex),
-      roughness: this.track.rainbowWater ? 0.12 : 0.07,
-      metalness: this.track.rainbowWater ? 0.25 : 0.16,
+      roughness: this.track.rainbowWater ? 0.22 : 0.24,
+      metalness: this.track.rainbowWater ? 0.14 : 0.08,
     });
 
     oceanMat.onBeforeCompile = (shader) => {
@@ -513,14 +517,14 @@ export class JetSkiRaceEngine {
         vec3 waterCol = mix(uDeepColor, uShallowColor, crestMix * 0.88);
         // Subsurface turquoise glow on backlit wave crests
         float sss = smoothstep(0.22, 1.35, w.x) * (0.4 + 0.6 * detFade);
-        waterCol += uShallowColor * sss * 0.25;
+        waterCol += uShallowColor * sss * 0.22;
 
-        // Crisp Fresnel + specular sparkle glints on wave facets
+        // Subtle, glare-free Fresnel & soft sun shimmer on wave facets
         vec3 viewDirW = normalize(cameraPosition - vWorldPos);
         float fresnel = pow(1.0 - max(dot(viewDirW, oceanN), 0.0), 4.0);
         vec3 halfV = normalize(viewDirW + uSunDir);
-        float glint = pow(max(dot(oceanN, halfV), 0.0), 160.0) * (0.4 + 0.6 * detFade);
-        waterCol += uSunColor * glint * 0.85;
+        float glint = pow(max(dot(oceanN, halfV), 0.0), 96.0) * (0.35 + 0.65 * detFade);
+        waterCol += uSunColor * glint * 0.14;
 
         // Mario Kart Rainbow Road style iridescent prism water for Prism Tideway!
         vec3 prismGlow = vec3(0.0);
@@ -638,124 +642,106 @@ export class JetSkiRaceEngine {
 
     this.scene.add(archGroup);
 
-    // 2. Red & Yellow Wave Race Slalom Buoys (High-visibility 1.35x scale with flagpole, pennant & light beam)
-    const redMat = new THREE.MeshPhysicalMaterial({ color: 0xef4444, roughness: 0.22, clearcoat: 0.75 });
-    const yellowMat = new THREE.MeshPhysicalMaterial({ color: 0xfacc15, roughness: 0.22, clearcoat: 0.75 });
-    const stripeWhite = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 });
-    const darkBaseMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.75 });
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.65 });
+    // 2. Big Neon Arrow Slalom Buoys (Red pointing RIGHT, Yellow pointing LEFT — no traffic cones!)
+    const darkBaseMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.65, metalness: 0.35 });
+    const frameBackMat = new THREE.MeshStandardMaterial({ color: 0x09131c, roughness: 0.45, metalness: 0.5 });
 
-    const coneGeo = new THREE.CylinderGeometry(0.28, 1.05, 2.5, 12);
-    const floatRingGeo = new THREE.TorusGeometry(1.02, 0.22, 8, 16);
+    const floatRingGeo = new THREE.TorusGeometry(1.55, 0.26, 10, 20);
     floatRingGeo.rotateX(Math.PI / 2);
-    const bandGeo = new THREE.CylinderGeometry(0.64, 0.82, 0.45, 12);
-    const beaconGeo = new THREE.SphereGeometry(0.34, 10, 10);
-    const poleGeo = new THREE.CylinderGeometry(0.055, 0.075, 4.4, 8);
-    const pennantShape = new THREE.Shape();
-    pennantShape.moveTo(0, 0.52);
-    pennantShape.lineTo(1.75, 0);
-    pennantShape.lineTo(0, -0.52);
-    pennantShape.closePath();
-    const pennantGeo = new THREE.ShapeGeometry(pennantShape);
-    const beamGeo = new THREE.CylinderGeometry(0.22, 1.35, 38, 12, 1, true);
-    beamGeo.translate(0, 19, 0);
+    const haloRingGeo = new THREE.TorusGeometry(1.62, 0.1, 8, 24);
+    haloRingGeo.rotateX(Math.PI / 2);
+    const pedestalGeo = new THREE.CylinderGeometry(0.45, 0.72, 1.25, 12);
+    const beamGeo = new THREE.CylinderGeometry(0.24, 1.5, 36, 12, 1, true);
+    beamGeo.translate(0, 18, 0);
 
-    // Floating directional chevron above active buoys
+    // Big sculpted 3D directional Neon Arrow (points along local +X)
     const arrowShape = new THREE.Shape();
-    arrowShape.moveTo(0, 0.92);
-    arrowShape.lineTo(1.3, 0);
-    arrowShape.lineTo(0, -0.92);
-    arrowShape.lineTo(0, -0.38);
-    arrowShape.lineTo(-1.05, -0.38);
-    arrowShape.lineTo(-1.05, 0.38);
-    arrowShape.lineTo(0, 0.38);
+    arrowShape.moveTo(0.15, 1.48);
+    arrowShape.lineTo(2.35, 0);
+    arrowShape.lineTo(0.15, -1.48);
+    arrowShape.lineTo(0.15, -0.62);
+    arrowShape.lineTo(-2.05, -0.62);
+    arrowShape.lineTo(-2.05, 0.62);
+    arrowShape.lineTo(0.15, 0.62);
     arrowShape.closePath();
+
     const arrowGeo = new THREE.ExtrudeGeometry(arrowShape, {
-      depth: 0.22,
+      depth: 0.36,
       bevelEnabled: true,
-      bevelSize: 0.05,
-      bevelThickness: 0.05,
+      bevelSize: 0.08,
+      bevelThickness: 0.08,
     });
     arrowGeo.center();
 
+    // Slightly larger dark silhouette backing so the neon arrow pops even against bright daylight skies
+    const frameGeo = new THREE.ExtrudeGeometry(arrowShape, {
+      depth: 0.22,
+      bevelEnabled: true,
+      bevelSize: 0.18,
+      bevelThickness: 0.06,
+    });
+    frameGeo.center();
+
     this.buoys = this.trackGeom.buoys.map((b) => {
       const group = new THREE.Group();
-      const bodyMat = b.side === 'right' ? redMat : yellowMat;
       const isRight = b.side === 'right';
+      const baseColor = isRight ? 0xff3b4e : 0xffe600;
+      const emissiveColor = isRight ? 0xff1e38 : 0xffd000;
 
-      const bodyGroup = new THREE.Group();
-      bodyGroup.scale.setScalar(1.35);
-
+      // Sleek floating dark pontoon base + glowing waterline neon halo
       const ring = new THREE.Mesh(floatRingGeo, darkBaseMat);
-      ring.position.y = 0.05;
-      bodyGroup.add(ring);
+      ring.position.y = 0.06;
+      group.add(ring);
 
-      const cone = new THREE.Mesh(coneGeo, bodyMat);
-      cone.position.y = 1.25;
-      cone.castShadow = true;
-      bodyGroup.add(cone);
+      const pedestal = new THREE.Mesh(pedestalGeo, darkBaseMat);
+      pedestal.position.y = 0.65;
+      group.add(pedestal);
 
-      const band = new THREE.Mesh(bandGeo, stripeWhite);
-      band.position.y = 1.35;
-      bodyGroup.add(band);
-
-      const beaconMat = new THREE.MeshStandardMaterial({
-        color: isRight ? 0xff6b6b : 0xfef08a,
-        emissive: isRight ? 0xef4444 : 0xeab308,
-        emissiveIntensity: 0.85,
+      const haloMat = new THREE.MeshStandardMaterial({
+        color: baseColor,
+        emissive: emissiveColor,
+        emissiveIntensity: 1.5,
         roughness: 0.2,
       });
-      const beaconMesh = new THREE.Mesh(beaconGeo, beaconMat);
-      beaconMesh.position.y = 2.7;
-      bodyGroup.add(beaconMesh);
+      const haloRing = new THREE.Mesh(haloRingGeo, haloMat);
+      haloRing.position.y = 0.28;
+      group.add(haloRing);
 
-      const pole = new THREE.Mesh(poleGeo, poleMat);
-      pole.position.y = 4.6;
-      bodyGroup.add(pole);
-
-      const pennantMat = new THREE.MeshStandardMaterial({
-        color: isRight ? 0xef4444 : 0xfacc15,
-        emissive: isRight ? 0x991b1b : 0x854d0e,
-        emissiveIntensity: 0.35,
-        roughness: 0.5,
-        side: THREE.DoubleSide,
-      });
-      const pennant = new THREE.Mesh(pennantGeo, pennantMat);
-      pennant.position.set(0.05, 6.25, 0);
-      bodyGroup.add(pennant);
-
-      group.add(bodyGroup);
-
-      // Additive vertical light column shown on the immediate next buoy
+      // Additive vertical light column shown on the immediate next target buoy
       const beamMat = new THREE.MeshBasicMaterial({
-        color: isRight ? 0xff4d4d : 0xfde047,
+        color: isRight ? 0xff4d62 : 0xfde047,
         transparent: true,
-        opacity: 0.24,
+        opacity: 0.22,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
       });
       const beam = new THREE.Mesh(beamGeo, beamMat);
-      beam.position.y = 0.8;
+      beam.position.y = 0.6;
       beam.visible = false;
       group.add(beam);
 
+      // Big 3D Neon Arrow mounted directly atop the floating base (always visible!)
       const arrowGroup = new THREE.Group();
-      arrowGroup.position.set(0, 10.6, 0);
+      arrowGroup.position.set(0, 3.25, 0);
+
+      const arrowFrame = new THREE.Mesh(frameGeo, frameBackMat);
+      arrowGroup.add(arrowFrame);
+
       const arrowMat = new THREE.MeshStandardMaterial({
-        color: isRight ? 0xef4444 : 0xfacc15,
-        emissive: isRight ? 0xdc2626 : 0xca8a04,
-        emissiveIntensity: 1.0,
-        roughness: 0.25,
-        transparent: true,
-        opacity: 1.0,
+        color: baseColor,
+        emissive: emissiveColor,
+        emissiveIntensity: 1.45,
+        roughness: 0.16,
+        metalness: 0.1,
       });
       const arrowMesh = new THREE.Mesh(arrowGeo, arrowMat);
-      // Orient chevron horizontally pointing toward pass side (+right for red, -right for yellow)
+      arrowMesh.castShadow = true;
+      arrowGroup.add(arrowMesh);
+
+      // Orient arrow horizontally pointing cleanly toward pass side (+right for red, -right for yellow)
       const yaw = Math.atan2(b.dirX, b.dirZ);
       arrowGroup.rotation.y = yaw + (isRight ? Math.PI : 0);
-      arrowGroup.add(arrowMesh);
-      arrowGroup.visible = false;
       group.add(arrowGroup);
 
       group.position.set(b.x, 0, b.z);
@@ -763,11 +749,11 @@ export class JetSkiRaceEngine {
 
       return {
         group,
-        beaconMesh,
         arrowGroup,
         arrowMat,
+        haloMat,
         beam,
-        pennant,
+        cleared: false,
         side: b.side,
         x: b.x,
         z: b.z,
@@ -1336,12 +1322,15 @@ export class JetSkiRaceEngine {
               kind: 'hit',
             };
             this.buoyBannerTimer = 1.25;
-            // Brief emerald flash on buoy beacon
+            // Flash the whole neon arrow buoy emerald green on a clean pass
             const bVis = this.buoys[state.nextBuoyIndex];
             if (bVis) {
-              const mat = bVis.beaconMesh.material as THREE.MeshStandardMaterial;
-              mat.emissive.setHex(0x10b981);
-              mat.emissiveIntensity = 2.0;
+              bVis.cleared = true;
+              bVis.arrowMat.color.setHex(0x34d399);
+              bVis.arrowMat.emissive.setHex(0x10b981);
+              bVis.arrowMat.emissiveIntensity = 2.2;
+              bVis.haloMat.color.setHex(0x34d399);
+              bVis.haloMat.emissive.setHex(0x10b981);
             }
           }
         } else {
@@ -1397,11 +1386,15 @@ export class JetSkiRaceEngine {
             kind: 'lap',
           };
           this.buoyBannerTimer = 2.0;
-          // Restore buoy beacon colors for new lap
+          // Restore neon arrow colors for new lap
           this.buoys.forEach((b) => {
-            const mat = b.beaconMesh.material as THREE.MeshStandardMaterial;
-            mat.emissive.setHex(b.side === 'right' ? 0xef4444 : 0xeab308);
-            mat.emissiveIntensity = 0.7;
+            b.cleared = false;
+            const isRight = b.side === 'right';
+            b.arrowMat.color.setHex(isRight ? 0xff3b4e : 0xffe600);
+            b.arrowMat.emissive.setHex(isRight ? 0xff1e38 : 0xffd000);
+            b.arrowMat.emissiveIntensity = 1.45;
+            b.haloMat.color.setHex(isRight ? 0xff3b4e : 0xffe600);
+            b.haloMat.emissive.setHex(isRight ? 0xff1e38 : 0xffd000);
           });
         } else {
           this.prevBotBuoyDots.set(state.id, -1);
@@ -1562,32 +1555,37 @@ export class JetSkiRaceEngine {
     const hype = this.phase === 'countdown' ? 1.0 : this.phase === 'finished' ? 1.3 : 0.35;
     this.decor?.update(this.waveClock, dt, this.localState.x, this.localState.z, hype);
 
-    // 2. Float all slalom buoys on live Gerstner waves, animate pennants, light beam & 3-buoy look-ahead arrows
+    // 2. Float all big neon arrow buoys on live Gerstner waves & pulse the next 3 upcoming targets
     const nextIdx = this.localState.nextBuoyIndex;
-    const lookScales = [1.12, 0.68, 0.44];
-    const lookOpacities = [1.0, 0.58, 0.32];
     for (let i = 0; i < this.buoys.length; i++) {
       const b = this.buoys[i];
       const w = sampleGerstnerWater(b.x, b.z, this.waveClock, this.track.waves);
       b.group.position.y = w.height - 0.08;
-      b.group.rotation.z = -w.slopeX * 0.55;
-      b.group.rotation.x = w.slopeZ * 0.55;
-      b.pennant.rotation.y = Math.sin(this.waveClock * 6.5 + i * 1.1) * 0.28;
+      b.group.rotation.z = -w.slopeX * 0.45;
+      b.group.rotation.x = w.slopeZ * 0.45;
 
       const ahead = !this.localState.finished ? i - nextIdx : -1;
       const showBeam = ahead === 0;
       b.beam.visible = showBeam;
       if (showBeam) {
         (b.beam.material as THREE.MeshBasicMaterial).opacity =
-          0.18 + 0.08 * Math.sin(this.waveClock * 4.2);
+          0.16 + 0.07 * Math.sin(this.waveClock * 4.2);
       }
 
-      const showArrow = ahead >= 0 && ahead <= 2;
-      b.arrowGroup.visible = showArrow;
-      if (showArrow) {
-        b.arrowGroup.position.y = 10.6 + Math.sin(this.waveClock * 5.2 - ahead * 0.85) * 0.55;
-        b.arrowGroup.scale.setScalar(lookScales[ahead]);
-        b.arrowMat.opacity = lookOpacities[ahead];
+      if (ahead === 0) {
+        const pulse = 1.28 + Math.sin(this.waveClock * 6.0) * 0.08;
+        b.arrowGroup.scale.setScalar(pulse);
+        b.arrowGroup.position.y = 3.85 + Math.sin(this.waveClock * 5.2) * 0.42;
+        if (!b.cleared) b.arrowMat.emissiveIntensity = 2.15 + Math.sin(this.waveClock * 6.0) * 0.35;
+      } else if (ahead === 1 || ahead === 2) {
+        const sc = ahead === 1 ? 1.12 : 1.02;
+        b.arrowGroup.scale.setScalar(sc);
+        b.arrowGroup.position.y = 3.45 + Math.sin(this.waveClock * 4.5 - ahead * 0.9) * 0.25;
+        if (!b.cleared) b.arrowMat.emissiveIntensity = ahead === 1 ? 1.75 : 1.55;
+      } else {
+        b.arrowGroup.scale.setScalar(0.95);
+        b.arrowGroup.position.y = 3.15 + Math.sin(this.waveClock * 3.0 + i * 0.7) * 0.14;
+        if (!b.cleared) b.arrowMat.emissiveIntensity = 1.25;
       }
     }
 
