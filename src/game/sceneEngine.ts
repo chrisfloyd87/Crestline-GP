@@ -21,6 +21,7 @@ import {
   type CraftPhysicsState,
 } from './waterPhysics';
 import {
+  applyOpenWaterBounds,
   ensureRapierInitialized,
   getRapierSync,
   RapierWaterWorld,
@@ -36,7 +37,6 @@ import {
   type WaveUniforms,
 } from './waveShader';
 import {
-  HARD_WALL_FACTOR,
   SOFT_WALL_FACTOR,
   buildRaceDayDecor,
   type RaceDayDecor,
@@ -44,7 +44,6 @@ import {
 import {
   DEFAULT_PLAYER_OPTIONS,
   DIFFICULTY_PRESETS,
-  type EngineClassId,
   type GhostSample,
   type HullId,
   type PlayerOptions,
@@ -132,7 +131,6 @@ export interface RaceEngineOptions {
   trackId: TrackId;
   mode: RaceMode;
   difficulty?: RaceDifficulty;
-  engineClass?: EngineClassId;
   playerOptions?: PlayerOptions;
   personalBestMs?: number | null;
   lapsOverride?: number;
@@ -157,9 +155,9 @@ const BOT_PROFILES: { name: string; hull: HullId; primary: string; accent: strin
 export class JetSkiRaceEngine {
   private options: RaceEngineOptions;
   private difficulty: RaceDifficulty;
-  private engineClass: EngineClassId;
   private playerOptions: PlayerOptions;
   private isFreestyle: boolean;
+  private outOfBounds = false;
   private track: TrackConfig;
   private trackGeom: BuiltTrackGeometry;
   private totalLaps: number;
@@ -256,7 +254,6 @@ export class JetSkiRaceEngine {
   constructor(options: RaceEngineOptions) {
     this.options = options;
     this.difficulty = options.difficulty ?? 'pro';
-    this.engineClass = options.engineClass ?? '150cc';
     this.playerOptions = { ...DEFAULT_PLAYER_OPTIONS, ...(options.playerOptions ?? {}) };
     this.isFreestyle = options.mode === 'freestyle';
     this.cameraMode = this.playerOptions.defaultCamera;
@@ -356,7 +353,7 @@ export class JetSkiRaceEngine {
         this.trackGeom,
         [this.localState, ...this.botStates],
         this.isFreestyle,
-        SOFT_WALL_FACTOR + 0.08
+        SOFT_WALL_FACTOR
       );
     } else {
       void ensureRapierInitialized().then((mod) => {
@@ -367,7 +364,7 @@ export class JetSkiRaceEngine {
           this.trackGeom,
           [this.localState, ...this.botStates],
           this.isFreestyle,
-          SOFT_WALL_FACTOR + 0.08
+          SOFT_WALL_FACTOR
         );
       });
     }
@@ -1595,37 +1592,6 @@ export class JetSkiRaceEngine {
 
     const proj = projectOntoTrack(state.x, state.z, this.trackGeom);
 
-    // Soft safety cushion if Rapier is not yet attached or exceeded
-    if (!this.rapierWorld) {
-      const absLat = Math.abs(proj.lateral);
-      const softLat = this.track.courseWidth * SOFT_WALL_FACTOR;
-      if (absLat > softLat) {
-        const rightX = -proj.dirZ;
-        const rightZ = proj.dirX;
-        const sign = Math.sign(proj.lateral);
-        const excess = absLat - softLat;
-        const push = Math.min(28, excess * 3.8) * dt;
-        state.vx -= rightX * sign * push;
-        state.vz -= rightZ * sign * push;
-        const outVel = (state.vx * rightX + state.vz * rightZ) * sign;
-        if (outVel > 0) {
-          const damp = Math.min(1, dt * 6.5);
-          state.vx -= rightX * sign * outVel * damp;
-          state.vz -= rightZ * sign * outVel * damp;
-        }
-      }
-      const hardLat = this.track.courseWidth * HARD_WALL_FACTOR;
-      if (absLat > hardLat) {
-        const rightX = -proj.dirZ;
-        const rightZ = proj.dirX;
-        const sign = Math.sign(proj.lateral);
-        state.x = proj.nearestX + rightX * sign * hardLat;
-        state.z = proj.nearestZ + rightZ * sign * hardLat;
-        state.vx *= 0.8;
-        state.vz *= 0.8;
-      }
-    }
-
     // Check Buoy Slalom Gate crossing
     if (state.nextBuoyIndex < this.trackGeom.buoys.length) {
       const buoy = this.trackGeom.buoys[state.nextBuoyIndex];
@@ -2266,7 +2232,7 @@ export class JetSkiRaceEngine {
       gamepadConnected: this.gamepadConnected,
       gamepadName: this.gamepadName,
       rapierActive: Boolean(this.rapierWorld),
-      engineClass: this.engineClass,
+      outOfBounds: this.outOfBounds,
       minimapRacers,
       results: standings,
     });
@@ -2337,14 +2303,14 @@ export class JetSkiRaceEngine {
       const localInput = raceActive
         ? this.readLocalInput(dt)
         : this.localState.finished
-          ? computeBotInput(this.localState, this.trackGeom, this.track, this.engineClass)
+          ? computeBotInput(this.localState, this.trackGeom, this.track)
           : { throttle: 0, brake: 0, steer: 0, pitchTrim: 0, boost: false, trick: false };
 
       // Precompute bot inputs once per frame, then integrate physics at up to 120 Hz
       const botInputs = this.botStates.map((bot) =>
         this.phase === 'countdown'
           ? { throttle: 0, brake: 0, steer: 0, pitchTrim: 0, boost: false, trick: false }
-          : computeBotInput(bot, this.trackGeom, this.track, this.engineClass)
+          : computeBotInput(bot, this.trackGeom, this.track)
       );
 
       const subSteps = Math.max(1, Math.ceil(dt / (1 / 120)));
@@ -2354,6 +2320,7 @@ export class JetSkiRaceEngine {
       let rampLaunched = false;
       let maxSplash = 0;
       let bumpImpact = 0;
+      let localOutOfBounds = false;
       let stuntCompleted: string | null = null;
       let stuntPointsEarned = 0;
       const allCraft = [this.localState, ...this.botStates];
@@ -2377,7 +2344,6 @@ export class JetSkiRaceEngine {
             this.waveClock,
             subDt,
             canMove,
-            this.engineClass,
             this.isFreestyle
           );
           const localStep = stepped.results[0];
@@ -2389,6 +2355,7 @@ export class JetSkiRaceEngine {
             stuntPointsEarned += localStep.stuntPoints;
           }
           if (stepped.localBumpImpact > bumpImpact) bumpImpact = stepped.localBumpImpact;
+          localOutOfBounds = stepped.localOutOfBounds;
         } else {
           const localStep = stepCraftPhysics(
             this.localState,
@@ -2398,7 +2365,6 @@ export class JetSkiRaceEngine {
             this.waveClock,
             subDt,
             canMove,
-            this.engineClass,
             this.isFreestyle
           );
           if (localStep.boostTriggered) boostTriggered = true;
@@ -2408,6 +2374,14 @@ export class JetSkiRaceEngine {
             stuntCompleted = localStep.stuntCompleted;
             stuntPointsEarned += localStep.stuntPoints;
           }
+          localOutOfBounds = applyOpenWaterBounds(
+            this.localState,
+            this.track,
+            this.trackGeom,
+            this.isFreestyle,
+            SOFT_WALL_FACTOR,
+            subDt
+          );
 
           for (let bIdx = 0; bIdx < this.botStates.length; bIdx++) {
             stepCraftPhysics(
@@ -2418,8 +2392,15 @@ export class JetSkiRaceEngine {
               this.waveClock,
               subDt,
               canMove,
-              this.engineClass,
               this.isFreestyle
+            );
+            applyOpenWaterBounds(
+              this.botStates[bIdx],
+              this.track,
+              this.trackGeom,
+              this.isFreestyle,
+              SOFT_WALL_FACTOR,
+              subDt
             );
           }
 
@@ -2450,6 +2431,8 @@ export class JetSkiRaceEngine {
           }
         }
       }
+
+      this.outOfBounds = localOutOfBounds;
 
       if (boostTriggered) {
         this.touchBoostLatchTimer = 0;

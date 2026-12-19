@@ -3,9 +3,7 @@ import { Flame, Gauge, Play, Sparkles, Waves, Zap } from 'lucide-react';
 import { TRACKS } from '../game/tracks';
 import {
   DIFFICULTY_PRESETS,
-  ENGINE_CLASS_PRESETS,
   HULL_SPECS,
-  type EngineClassId,
   type RaceDifficulty,
   type TrackId,
   type WatercraftConfig,
@@ -15,29 +13,23 @@ interface FreestyleViewProps {
   craft: WatercraftConfig;
   racerName: string;
   difficulty: RaceDifficulty;
-  engineClass: EngineClassId;
   onChangeDifficulty: (diff: RaceDifficulty) => void;
-  onChangeEngineClass: (cc: EngineClassId) => void;
   onStartFreestyle: (trackId: TrackId) => void;
   onOpenGarage: () => void;
 }
 
 const DIFFICULTY_ORDER: RaceDifficulty[] = ['rookie', 'pro', 'champion'];
-const CC_ORDER: EngineClassId[] = ['50cc', '150cc', '250cc'];
 
 export const FreestyleView: React.FC<FreestyleViewProps> = ({
   craft,
   racerName,
   difficulty,
-  engineClass,
   onChangeDifficulty,
-  onChangeEngineClass,
   onStartFreestyle,
   onOpenGarage,
 }) => {
   const [arenaThemeId, setArenaThemeId] = useState<TrackId>('dolphin-cove');
   const selectedTrack = TRACKS.find((t) => t.id === arenaThemeId) ?? TRACKS[0];
-  const ccPreset = ENGINE_CLASS_PRESETS[engineClass];
   const diffPreset = DIFFICULTY_PRESETS[difficulty];
 
   return (
@@ -130,40 +122,6 @@ export const FreestyleView: React.FC<FreestyleViewProps> = ({
               </button>
             </div>
 
-            {/* Engine CC Class Selector */}
-            <div className="border-t border-white/10 pt-4 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-slate-300 flex items-center gap-1.5">
-                  <Zap className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Engine Class</span>
-                </span>
-                <span className="text-[11px] text-slate-400">{ccPreset.tagline}</span>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5 bg-[#09131c] p-1 rounded-lg border border-white/10">
-                {CC_ORDER.map((cc) => {
-                  const active = engineClass === cc;
-                  return (
-                    <button
-                      key={cc}
-                      type="button"
-                      onClick={() => onChangeEngineClass(cc)}
-                      className={`py-1.5 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                        active
-                          ? cc === '250cc'
-                            ? 'bg-fuchsia-500 text-slate-950'
-                            : cc === '150cc'
-                              ? 'bg-cyan-500 text-slate-950'
-                              : 'bg-emerald-500 text-slate-950'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {cc}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
             {/* Swell Intensity Selector */}
             <div className="border-t border-white/10 pt-4 space-y-2">
               <div className="flex items-center justify-between text-xs">
@@ -221,7 +179,7 @@ export const FreestyleView: React.FC<FreestyleViewProps> = ({
             className="w-full py-3.5 px-5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
           >
             <Play className="w-4 h-4 fill-current" />
-            <span>Launch Freestyle Arena ({engineClass})</span>
+            <span>Launch Freestyle Arena</span>
           </button>
         </div>
       </section>

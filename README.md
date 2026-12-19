@@ -9,7 +9,7 @@
   - **Circuit 1 · Pacific Cup:** Dolphin Cove, Drake Marina, Glacier Bay, Typhoon Atoll
   - **Circuit 2 · World Tour Series:** Amazon Rapids, Venice Grand Canal, Prism Tideway, Aegean Caldera
   - **Circuit 3 · Horizon Frontiers:** Kyoto Lantern Bay, Red Sea Coral Canyon, Bioluminescent Trench
-- **Engine CC Classes & Difficulty:** Combine `50cc`, `150cc`, or `250cc` engine classes with `Rookie`, `Pro`, or `Champion` difficulty across every circuit.
+- **Adjustable Difficulty & Open-Water Recovery:** Choose `Rookie`, `Pro`, or `Champion` difficulty across every circuit with smooth ramp launches and open-water return currents that never trap craft outside bounds.
 - **Freestyle Stunt Arena:** Open-water lagoon with kickers, mega-ramps, zero lap timers, live trick combo scoring, and rapid boost recharge.
 - **Watercraft Garage:** Customize hull geometry, livery decals, colors, number plate, and engine/handling/stability tuning in an interactive 3D showroom.
 - **Cross-Platform Controls:**

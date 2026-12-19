@@ -446,7 +446,7 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                         <div className="min-w-0">
                           <div className="text-xs font-semibold text-white truncate">{room.name}</div>
                           <div className="text-[11px] text-slate-400">
-                            {room.trackId} · {room.engineClass ?? '150cc'} · {room.players.length}/{room.maxPlayers} players
+                            {room.trackId} · {room.difficulty ?? 'pro'} · {room.players.length}/{room.maxPlayers} players
                           </div>
                         </div>
                         <button

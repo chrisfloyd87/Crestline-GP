@@ -23,14 +23,12 @@ import {
   loadGhostReplay,
   loadLocalCraft,
   loadLocalDifficulty,
-  loadLocalEngineClass,
   loadLocalRacerName,
   loadLocalRecords,
   loadPlayerOptions,
   saveGhostReplay,
   saveLocalCraft,
   saveLocalDifficulty,
-  saveLocalEngineClass,
   saveLocalRacerName,
   saveLocalRecord,
   savePlayerOptions,
@@ -63,7 +61,6 @@ import { OptionsModal } from './components/OptionsModal';
 import type {
   ActiveTab,
   AdminRoleStatus,
-  EngineClassId,
   GhostSample,
   MultiplayerRoomSummary,
   PlayerOptions,
@@ -86,7 +83,6 @@ interface ActiveRaceSession {
   trackId: TrackId;
   mode: RaceMode;
   difficulty: RaceDifficulty;
-  engineClass: EngineClassId;
   lapsOverride?: number;
   fillBots: boolean;
   waveEpochOffsetSec?: number;
@@ -115,7 +111,6 @@ export default function App() {
   const [racerName, setRacerName] = useState<string>(() => loadLocalRacerName());
   const [craft, setCraft] = useState<WatercraftConfig>(() => loadLocalCraft());
   const [difficulty, setDifficulty] = useState<RaceDifficulty>(() => loadLocalDifficulty());
-  const [engineClass, setEngineClass] = useState<EngineClassId>(() => loadLocalEngineClass());
   const [playerOptions, setPlayerOptions] = useState<PlayerOptions>(() => loadPlayerOptions());
   const [progression, setProgression] = useState<PlayerProgression>(() => loadProgression());
   const [rewardToast, setRewardToast] = useState<string | null>(null);
@@ -146,11 +141,6 @@ export default function App() {
   const handleChangeDifficulty = (next: RaceDifficulty) => {
     setDifficulty(next);
     saveLocalDifficulty(next);
-  };
-
-  const handleChangeEngineClass = (next: EngineClassId) => {
-    setEngineClass(next);
-    saveLocalEngineClass(next);
   };
 
   const handleChangePlayerOptions = (next: PlayerOptions) => {
@@ -321,7 +311,6 @@ export default function App() {
           trackId: room.trackId,
           mode: 'multiplayer',
           difficulty: room.difficulty ?? 'pro',
-          engineClass: room.engineClass ?? '150cc',
           lapsOverride: room.laps,
           fillBots: room.fillBots,
           waveEpochOffsetSec,
@@ -389,7 +378,6 @@ export default function App() {
       trackId,
       mode,
       difficulty,
-      engineClass,
       fillBots: mode === 'race',
     });
   };
@@ -401,7 +389,6 @@ export default function App() {
       trackId,
       mode: 'freestyle',
       difficulty,
-      engineClass,
       fillBots: false,
     });
   };
@@ -413,7 +400,6 @@ export default function App() {
       trackId,
       mode: 'tournament',
       difficulty,
-      engineClass,
       fillBots: true,
       tournament,
     });
@@ -500,7 +486,6 @@ export default function App() {
           current: prev,
           position: localRes.position,
           isTimeTrial: raceSession.mode === 'time_trial',
-          engineClass: raceSession.engineClass,
           buoysCleared: localRes.buoysCleared,
           stuntsLanded: localRes.stuntsLanded,
           newRecord,
@@ -768,11 +753,9 @@ export default function App() {
               craft={craft}
               racerName={racerName}
               difficulty={difficulty}
-              engineClass={engineClass}
               progression={progression}
               isAdmin={isVerifiedAdmin}
               onChangeDifficulty={handleChangeDifficulty}
-              onChangeEngineClass={handleChangeEngineClass}
               records={mergedRecords}
               localUserId={localUserId}
               onStartRace={handleStartSoloRace}
@@ -787,9 +770,7 @@ export default function App() {
               craft={craft}
               racerName={racerName}
               difficulty={difficulty}
-              engineClass={engineClass}
               onChangeDifficulty={handleChangeDifficulty}
-              onChangeEngineClass={handleChangeEngineClass}
               onStartFreestyle={handleStartFreestyle}
               onOpenGarage={() => setActiveTab('garage')}
             />
@@ -814,7 +795,6 @@ export default function App() {
               currentRoom={currentRoom}
               errorMsg={mpError}
               defaultDifficulty={difficulty}
-              defaultEngineClass={engineClass}
               onRetryConnect={() => mpClientRef.current?.retry()}
               onPlaySolo={() => setActiveTab('tracks')}
               onCreateRoom={(params) =>
@@ -912,7 +892,6 @@ export default function App() {
             trackId={raceSession.trackId}
             mode={raceSession.mode}
             difficulty={raceSession.difficulty}
-            engineClass={raceSession.engineClass}
             playerOptions={playerOptions}
             onUpdateOptions={handleChangePlayerOptions}
             onOpenOptions={() => setOptionsOpen(true)}

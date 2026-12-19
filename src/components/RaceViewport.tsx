@@ -25,11 +25,9 @@ import { JetSkiRaceEngine } from '../game/sceneEngine';
 import { buildFreestyleTrackData, buildTrackData, getTrackById } from '../game/tracks';
 import {
   DIFFICULTY_PRESETS,
-  ENGINE_CLASS_PRESETS,
   formatRaceTime,
   formatSplitDelta,
   HULL_SPECS,
-  type EngineClassId,
   type GhostSample,
   type PlayerOptions,
   type RaceDifficulty,
@@ -46,7 +44,6 @@ interface RaceViewportProps {
   trackId: TrackId;
   mode: RaceMode;
   difficulty: RaceDifficulty;
-  engineClass: EngineClassId;
   playerOptions: PlayerOptions;
   onUpdateOptions?: (next: PlayerOptions) => void;
   onOpenOptions?: () => void;
@@ -99,7 +96,6 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
   trackId,
   mode,
   difficulty,
-  engineClass,
   playerOptions,
   onUpdateOptions,
   onOpenOptions,
@@ -167,7 +163,7 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
     gamepadConnected: false,
     gamepadName: null,
     rapierActive: false,
-    engineClass,
+    outOfBounds: false,
     minimapRacers: [],
     results: [],
   });
@@ -272,7 +268,6 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
         trackId,
         mode,
         difficulty,
-        engineClass,
         playerOptions,
         personalBestMs,
         lapsOverride,
@@ -340,7 +335,7 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
     };
     // Intentionally scoped to race session parameters so UI state updates never recreate WebGL
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trackId, mode, engineClass, lapsOverride, retryKey]);
+  }, [trackId, mode, lapsOverride, retryKey]);
 
   const updateSteerFromClientX = (clientX: number) => {
     const el = steerPadRef.current;
@@ -413,7 +408,7 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
                   : mode === 'tournament'
                     ? 'Tournament'
                     : 'Championship Race'}{' '}
-              · {ENGINE_CLASS_PRESETS[engineClass].label}
+              · {DIFFICULTY_PRESETS[difficulty].label}
             </div>
             <h2 className="font-display text-2xl font-bold text-white mt-1">
               3D Race Viewport Unavailable
@@ -498,8 +493,8 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
                 <div className="text-[11px] font-medium text-slate-400">Freestyle Lagoon</div>
                 <div className="text-xs text-slate-300">
                   {track.name} ·{' '}
-                  <span className="text-amber-300 font-semibold">
-                    {ENGINE_CLASS_PRESETS[engineClass].label}
+                  <span className="text-cyan-300 font-semibold">
+                    {DIFFICULTY_PRESETS[difficulty].label} Swells
                   </span>
                 </div>
               </div>
@@ -546,10 +541,6 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
                       : mode === 'multiplayer'
                         ? 'Online GP'
                         : 'Championship'}{' '}
-                  ·{' '}
-                  <span className="text-amber-300 font-semibold">
-                    {ENGINE_CLASS_PRESETS[engineClass].label}
-                  </span>{' '}
                   ·{' '}
                   <span className="text-cyan-300 font-semibold">
                     {DIFFICULTY_PRESETS[difficulty].label}
@@ -761,6 +752,15 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
         {telemetry.wrongWay && (
           <div className="bg-red-600/90 border border-red-300/40 rounded-lg px-4 py-1.5 font-display text-sm sm:text-lg font-bold text-white tracking-wide">
             Wrong Way — Turn Around
+          </div>
+        )}
+
+        {telemetry.outOfBounds && !telemetry.wrongWay && (
+          <div
+            data-testid="out-of-bounds-banner"
+            className="bg-amber-600/90 border border-amber-300/50 rounded-lg px-4 py-1.5 font-display text-xs sm:text-base font-bold text-white tracking-wide"
+          >
+            {isFreestyle ? 'Outer Water — Steer Back Toward Lagoon' : 'Off Course — Steer Back In'}
           </div>
         )}
 
@@ -1251,7 +1251,7 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
                 {isFreestyle ? 'Freestyle Paused' : 'Race Paused'}
               </h2>
               <p className="text-sm text-slate-400 mt-1">
-                {track.name} · {ENGINE_CLASS_PRESETS[engineClass].label}
+                {track.name} · {DIFFICULTY_PRESETS[difficulty].label}
                 {!isFreestyle ? ` · Lap ${telemetry.lap} of ${telemetry.totalLaps}` : ' · Stunt Lagoon'}
               </p>
             </div>
@@ -1331,7 +1331,7 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/10 pb-5">
               <div>
                 <div className="text-xs font-medium text-cyan-400">
-                  {track.name} · {ENGINE_CLASS_PRESETS[engineClass].label} ·{' '}
+                  {track.name} · {DIFFICULTY_PRESETS[difficulty].label} ·{' '}
                   {mode === 'time_trial'
                     ? 'Time Trial'
                     : mode === 'tournament'
@@ -1403,7 +1403,6 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
                 </div>
                 <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-300 font-mono">
                   <span>Finish +{rewardBreakdown.baseCredits}</span>
-                  {rewardBreakdown.ccBonusCredits > 0 && <span>CC Class +{rewardBreakdown.ccBonusCredits}</span>}
                   {rewardBreakdown.streakBonusCredits > 0 && <span className="text-orange-300">Streak +{rewardBreakdown.streakBonusCredits}</span>}
                   {rewardBreakdown.buoyCredits > 0 && <span>Buoys +{rewardBreakdown.buoyCredits}</span>}
                   {rewardBreakdown.stuntCredits > 0 && <span>Stunts +{rewardBreakdown.stuntCredits}</span>}

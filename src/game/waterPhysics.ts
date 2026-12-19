@@ -1,5 +1,5 @@
 import type { TrackConfig, WaveComponent, RampDef, BuiltTrackGeometry } from './tracks';
-import { ENGINE_CLASS_PRESETS, HULL_SPECS, type EngineClassId, type WatercraftConfig } from '../types';
+import { HULL_SPECS, type WatercraftConfig } from '../types';
 
 export interface WaveSample {
   height: number;
@@ -236,8 +236,8 @@ export interface StepPhysicsResult {
 
 /**
  * Advances one jet ski by dt seconds with 4-point hydrodynamic buoyancy,
- * planing, wave-crest jumping, smooth ramp climbing + lip launches, tight carving keel grip,
- * CC class scaling, and stunt tricks.
+ * planing, wave-crest jumping, smooth ramp climbing + controlled lip launches, tight carving keel grip,
+ * and stunt tricks.
  */
 export function stepCraftPhysics(
   state: CraftPhysicsState,
@@ -247,24 +247,21 @@ export function stepCraftPhysics(
   waveTime: number,
   dt: number,
   raceActive: boolean,
-  engineClass: EngineClassId = '150cc',
   freestyleMode = false,
   deferIntegration = false
 ): StepPhysicsResult {
   const spec = HULL_SPECS[state.craft.hullId] ?? HULL_SPECS.viper;
-  const cc = ENGINE_CLASS_PRESETS[engineClass];
-  const engineFactor = (0.88 + state.craft.engineTune * 0.045) * cc.speedScale;
-  const accelClassFactor = (0.88 + state.craft.engineTune * 0.045) * cc.accelScale;
-  const handlingFactor = (0.88 + state.craft.handlingTune * 0.058) * cc.handlingScale;
+  const engineFactor = 0.88 + state.craft.engineTune * 0.045;
+  const handlingFactor = 0.88 + state.craft.handlingTune * 0.058;
   const stabilityFactor = 0.88 + state.craft.stabilityTune * 0.06;
 
-  // Derived physical caps scaled by Engine CC class (50cc / 150cc / 250cc)
+  // Unified, balanced Championship speed curve tuned cleanly for every ramp & slalom gate
   const baseMaxSpeed = (29.5 + spec.topSpeed * 1.15) * engineFactor;
-  const turboBonus = state.turboLevel * 1.6 * cc.speedScale;
-  const activeBoostBonus = state.boostTimer > 0 ? 8.2 * cc.speedScale : 0;
+  const turboBonus = state.turboLevel * 1.5;
+  const activeBoostBonus = state.boostTimer > 0 ? 7.6 : 0;
   const maxSpeed = baseMaxSpeed + turboBonus + activeBoostBonus;
-  const accelPower = (17.5 + spec.acceleration * 1.15) * accelClassFactor;
-  const turnAuthority = (1.78 + spec.handling * 0.13) * handlingFactor;
+  const accelPower = (17.5 + spec.acceleration * 1.15) * engineFactor;
+  const turnAuthority = (1.82 + spec.handling * 0.13) * handlingFactor;
 
   let boostTriggered = false;
   let stuntCompleted: string | null = null;
@@ -312,7 +309,7 @@ export function stepCraftPhysics(
   const forwardVel = state.vx * fwdX + state.vz * fwdZ;
   const lateralVel = state.vx * rightX + state.vz * rightZ;
 
-  // Climb ramp cleanly whenever moving forward along the ramp incline (works at 50cc, 150cc, 250cc & Freestyle)
+  // Climb ramp cleanly whenever moving forward along the ramp incline
   const ridingRamp =
     rampCheck.onRamp &&
     state.rampLaunchCooldown <= 0 &&
@@ -376,7 +373,7 @@ export function stepCraftPhysics(
 
     if (raceActive) {
       if (effectiveThrottle > 0.02) {
-        const boostMult = state.boostTimer > 0 ? 1.62 : 1.0;
+        const boostMult = state.boostTimer > 0 ? 1.56 : 1.0;
         const tuckMult = input.pitchTrim < -0.2 ? 1.05 : 1.0;
         nextForwardVel += effectiveThrottle * accelPower * (0.32 + 0.68 * thrustCurve) * boostMult * tuckMult * dt;
       }
@@ -391,31 +388,30 @@ export function stepCraftPhysics(
       if (state.y < deckY) {
         state.y += (deckY - state.y) * Math.min(1, dt * 28);
       }
-      // Guarantee brisk climb speed on the ramp even in 50cc so the craft never stalls halfway up
-      const minClimbSpeed = freestyleMode ? 21.5 : 17.5;
+      // Guarantee brisk climb speed on the ramp so craft never stall halfway up
+      const minClimbSpeed = freestyleMode ? 21.0 : 17.5;
       if (raceActive && effectiveThrottle > 0.1 && nextForwardVel < minClimbSpeed) {
         nextForwardVel += (minClimbSpeed - nextForwardVel) * Math.min(1, dt * 7.5);
       }
 
-      const climbVy = Math.max(4.5, nextForwardVel * Math.sin(rampCheck.rampPitch) * 1.15);
+      const climbVy = Math.max(4.4, nextForwardVel * Math.sin(rampCheck.rampPitch) * 1.12);
       state.vy = Math.max(state.vy, climbVy);
 
-      // Fire crisp Ramp Lip Launch impulse across upper 30% of ramp (works at 50cc, 150cc, 250cc & Freestyle!)
+      // Fire crisp, controlled Ramp Lip Launch impulse across upper 30% of ramp
+      // Capped cleanly so jumps stay exhilarating and predictable without flinging craft off-course
       if (rampCheck.frac >= 0.7) {
-        const freestyleAirBoost = freestyleMode ? 1.22 : 1.06;
         const heightScale = Math.sqrt(Math.max(2.6, rampCheck.rampHeight) / 2.9);
-        const minLaunchVy = (freestyleMode ? 12.6 : 9.6) * cc.rampBoostScale * heightScale;
+        const minLaunchVy = (freestyleMode ? 10.6 : 8.4) * heightScale;
+        const maxLaunchVy = (freestyleMode ? 13.4 : 11.0) * Math.min(1.12, heightScale);
         const speedLaunchVy =
           Math.max(nextForwardVel, 18) *
           Math.sin(rampCheck.rampPitch) *
-          1.62 *
-          cc.rampBoostScale *
-          freestyleAirBoost;
-        const launchVy = Math.max(minLaunchVy, speedLaunchVy);
+          (freestyleMode ? 1.58 : 1.38);
+        const launchVy = Math.max(minLaunchVy, Math.min(maxLaunchVy, speedLaunchVy));
 
-        state.y = Math.max(state.y, rampCheck.rampY + 0.36);
+        state.y = Math.max(state.y, rampCheck.rampY + 0.34);
         state.vy = launchVy;
-        nextForwardVel = Math.min(maxSpeed * 1.18, nextForwardVel + (freestyleMode ? 3.2 : 2.2));
+        nextForwardVel = Math.min(maxSpeed * 1.08, nextForwardVel + (freestyleMode ? 2.4 : 1.5));
         state.inWater = false;
         state.onRamp = false;
         state.rampLaunchCooldown = 0.36;
@@ -423,9 +419,9 @@ export function stepCraftPhysics(
         rampLaunched = true;
       }
     } else {
-      // If we just exited a ramp top on the previous tick without firing lip launch yet, guarantee a pop
+      // If we just exited a ramp top on the previous tick without firing lip launch yet, guarantee a controlled pop
       if (wasOnRamp && forwardVel > 8 && state.rampLaunchCooldown <= 0) {
-        const minPop = (freestyleMode ? 11.8 : 9.0) * cc.rampBoostScale;
+        const minPop = freestyleMode ? 10.4 : 8.2;
         state.vy = Math.max(state.vy, minPop);
         state.inWater = false;
         state.rampLaunchCooldown = 0.32;
@@ -442,7 +438,7 @@ export function stepCraftPhysics(
           const waveForwardSlope = (bowWave.height - sternWave.height) / (halfLen * 2);
           if (waveForwardSlope > 0.08) {
             const trimLift = input.pitchTrim > 0 ? 1.45 : input.pitchTrim < 0 ? 0.62 : 1.0;
-            const crestLaunch = forwardVel * waveForwardSlope * 0.56 * trimLift * cc.rampBoostScale;
+            const crestLaunch = Math.min(7.5, forwardVel * waveForwardSlope * 0.52 * trimLift);
             if (state.vy < crestLaunch) {
               state.vy += (crestLaunch - state.vy) * Math.min(1, dt * 8.5);
             }
@@ -600,10 +596,8 @@ export function projectOntoTrack(
 export function computeBotInput(
   bot: CraftPhysicsState,
   trackGeom: BuiltTrackGeometry,
-  track: TrackConfig,
-  engineClass: EngineClassId = '150cc'
+  track: TrackConfig
 ): CraftInput {
-  const cc = ENGINE_CLASS_PRESETS[engineClass];
   const buoy = trackGeom.buoys[bot.nextBuoyIndex % Math.max(1, trackGeom.buoys.length)];
 
   // Aim point: correct pass side of upcoming buoy, or lookahead spline point if finished all buoys on lap
@@ -631,10 +625,8 @@ export function computeBotInput(
 
   const steer = Math.max(-1, Math.min(1, -angleDiff * 1.9));
   const sharpTurn = Math.abs(angleDiff) > 0.72;
-  const baseThrottle = sharpTurn ? 0.68 * bot.botSkill : Math.min(1, 0.86 + bot.botSkill * 0.14);
-  const throttle = Math.min(1, baseThrottle * Math.min(1.06, 0.72 + cc.botPaceScale * 0.28));
-  const boostThresh = engineClass === '250cc' ? 3 : engineClass === '50cc' ? 5 : 4;
-  const useBoost = bot.turboLevel >= boostThresh && Math.abs(angleDiff) < 0.22 && bot.inWater;
+  const throttle = sharpTurn ? 0.68 * bot.botSkill : Math.min(1, 0.86 + bot.botSkill * 0.14);
+  const useBoost = bot.turboLevel >= 4 && Math.abs(angleDiff) < 0.22 && bot.inWater;
 
   // Keep bots softly within course corridor
   const proj = projectOntoTrack(bot.x, bot.z, trackGeom);
@@ -642,7 +634,7 @@ export function computeBotInput(
 
   return {
     throttle: offTrack ? 0.85 : throttle,
-    brake: sharpTurn && bot.speed > 26 * cc.speedScale ? 0.25 : 0,
+    brake: sharpTurn && bot.speed > 26 ? 0.25 : 0,
     steer,
     pitchTrim: -0.25,
     boost: useBoost,

@@ -51,56 +51,6 @@ export const DIFFICULTY_PRESETS: Record<RaceDifficulty, DifficultyConfig> = {
   },
 };
 
-export type EngineClassId = '50cc' | '150cc' | '250cc';
-
-export interface EngineClassConfig {
-  id: EngineClassId;
-  label: string;
-  subtitle: string;
-  tagline: string;
-  speedScale: number;
-  accelScale: number;
-  handlingScale: number;
-  botPaceScale: number;
-  rampBoostScale: number;
-}
-
-export const ENGINE_CLASS_PRESETS: Record<EngineClassId, EngineClassConfig> = {
-  '50cc': {
-    id: '50cc',
-    label: '50cc',
-    subtitle: 'Coastal',
-    tagline: 'Smooth pace · Easy ramp air',
-    speedScale: 0.84,
-    accelScale: 0.92,
-    handlingScale: 1.12,
-    botPaceScale: 0.84,
-    rampBoostScale: 1.04,
-  },
-  '150cc': {
-    id: '150cc',
-    label: '150cc',
-    subtitle: 'Grand Prix',
-    tagline: 'Balanced pro pace · Crisp bite',
-    speedScale: 1.0,
-    accelScale: 1.0,
-    handlingScale: 1.0,
-    botPaceScale: 1.0,
-    rampBoostScale: 1.1,
-  },
-  '250cc': {
-    id: '250cc',
-    label: '250cc',
-    subtitle: 'Hyper Jet',
-    tagline: 'Blistering speed · Huge ramp air',
-    speedScale: 1.22,
-    accelScale: 1.2,
-    handlingScale: 0.95,
-    botPaceScale: 1.15,
-    rampBoostScale: 1.24,
-  },
-};
-
 export type HullId = 'viper' | 'marlin' | 'titan' | 'phantom' | 'apex';
 
 export type DecalStyle = 'stripe' | 'chevron' | 'wave' | 'carbon';
@@ -162,7 +112,6 @@ export interface PlayerProgression {
 
 export interface RaceRewardBreakdown {
   baseCredits: number;
-  ccBonusCredits: number;
   streakBonusCredits: number;
   buoyCredits: number;
   stuntCredits: number;
@@ -347,7 +296,7 @@ export interface RaceTelemetry {
   gamepadConnected: boolean;
   gamepadName: string | null;
   rapierActive: boolean;
-  engineClass: EngineClassId;
+  outOfBounds: boolean;
   minimapRacers: { id: string; x: number; z: number; isLocal: boolean; color: string }[];
   results: RaceFinishEntry[];
 }
@@ -367,7 +316,6 @@ export interface MultiplayerRoomSummary {
   trackId: TrackId;
   laps: number;
   difficulty?: RaceDifficulty;
-  engineClass?: EngineClassId;
   status: 'lobby' | 'countdown' | 'racing' | 'finished';
   players: MultiplayerPlayerInfo[];
   maxPlayers: number;

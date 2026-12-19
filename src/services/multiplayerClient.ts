@@ -1,5 +1,4 @@
 import type {
-  EngineClassId,
   MultiplayerRoomSummary,
   RaceDifficulty,
   RemoteRacerPacket,
@@ -201,7 +200,6 @@ export class MultiplayerClient {
     trackId: TrackId;
     laps: number;
     difficulty?: RaceDifficulty;
-    engineClass?: EngineClassId;
     fillBots: boolean;
     uid: string;
     racerName: string;
@@ -233,7 +231,6 @@ export class MultiplayerClient {
     fillBots?: boolean;
     laps?: number;
     difficulty?: RaceDifficulty;
-    engineClass?: EngineClassId;
   }): void {
     this.send({ type: 'room:config', ...config });
   }

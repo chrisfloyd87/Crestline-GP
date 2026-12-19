@@ -1,7 +1,6 @@
 import {
   DEFAULT_CRAFT,
   DEFAULT_PLAYER_OPTIONS,
-  type EngineClassId,
   type GhostSample,
   type PlayerOptions,
   type RaceDifficulty,
@@ -16,7 +15,6 @@ const NAME_KEY = 'waverun_name_v1';
 const LEGACY_NAME_KEY = 'crestline_name_v1';
 const DIFFICULTY_KEY = 'waverun_difficulty_v1';
 const LEGACY_DIFFICULTY_KEY = 'crestline_difficulty_v1';
-const ENGINE_CLASS_KEY = 'waverun_engine_class_v1';
 const OPTIONS_KEY = 'waverun_options_v1';
 const RECORDS_KEY = 'waverun_local_records_v1';
 const LEGACY_RECORDS_KEY = 'crestline_local_records_v1';
@@ -40,24 +38,6 @@ export function loadLocalDifficulty(): RaceDifficulty {
 export function saveLocalDifficulty(diff: RaceDifficulty): void {
   try {
     localStorage.setItem(DIFFICULTY_KEY, diff);
-  } catch {
-    // Ignore storage errors
-  }
-}
-
-export function loadLocalEngineClass(): EngineClassId {
-  try {
-    const raw = localStorage.getItem(ENGINE_CLASS_KEY);
-    if (raw === '50cc' || raw === '150cc' || raw === '250cc') return raw;
-    return '150cc';
-  } catch {
-    return '150cc';
-  }
-}
-
-export function saveLocalEngineClass(engineClass: EngineClassId): void {
-  try {
-    localStorage.setItem(ENGINE_CLASS_KEY, engineClass);
   } catch {
     // Ignore storage errors
   }

@@ -1,10 +1,8 @@
 import RAPIER from '@dimforge/rapier3d-compat';
-import {
-  HULL_SPECS,
-  type EngineClassId,
-} from '../types';
+import { HULL_SPECS } from '../types';
 import type { BuiltTrackGeometry, BuoyDef, RampDef, TrackConfig } from './tracks';
 import {
+  projectOntoTrack,
   sampleGerstnerWater,
   stepCraftPhysics,
   type CraftInput,
@@ -67,9 +65,91 @@ function yawPitchToQuat(yaw: number, pitch: number): { x: number; y: number; z: 
 }
 
 /**
+ * Applies a smooth, one-way open-water course return cushion:
+ * - NEVER blocks inward steering or velocity back onto the course!
+ * - Gently damps outward drift beyond the course edge and guides out-of-bounds craft back inside.
+ */
+export function applyOpenWaterBounds(
+  st: CraftPhysicsState,
+  track: TrackConfig,
+  trackGeom: BuiltTrackGeometry,
+  freestyleMode: boolean,
+  softFactor: number,
+  dt: number
+): boolean {
+  if (freestyleMode) {
+    const softR = 152;
+    const hardR = 178;
+    const dist = Math.hypot(st.x, st.z);
+    if (dist <= softR) return false;
+    const nx = st.x / dist; // outward radial unit vector
+    const nz = st.z / dist;
+    const outVel = st.vx * nx + st.vz * nz;
+    // Only damp velocity going FURTHER out; never impede returning back inside!
+    if (outVel > 0) {
+      const damp = Math.min(1, dt * 6.5);
+      st.vx -= nx * outVel * damp;
+      st.vz -= nz * outVel * damp;
+    }
+    const excess = dist - softR;
+    const inwardPush = Math.min(26, excess * 3.2) * dt;
+    st.vx -= nx * inwardPush;
+    st.vz -= nz * inwardPush;
+
+    if (dist > hardR) {
+      st.x = nx * hardR;
+      st.z = nz * hardR;
+      if (outVel > 0) {
+        st.vx -= nx * outVel;
+        st.vz -= nz * outVel;
+      }
+    }
+    return true;
+  }
+
+  const proj = projectOntoTrack(st.x, st.z, trackGeom);
+  const absLat = Math.abs(proj.lateral);
+  const softLat = track.courseWidth * softFactor;
+  if (absLat <= softLat) return false;
+
+  const rightX = -proj.dirZ;
+  const rightZ = proj.dirX;
+  const sign = Math.sign(proj.lateral);
+  // Outward unit normal pointing away from the centerline
+  const outX = rightX * sign;
+  const outZ = rightZ * sign;
+  const outVel = st.vx * outX + st.vz * outZ;
+
+  // One-way damping: ONLY resists heading further out of bounds; turning back in is 100% free!
+  if (outVel > 0) {
+    const damp = Math.min(1, dt * 7.0);
+    st.vx -= outX * outVel * damp;
+    st.vz -= outZ * outVel * damp;
+  }
+
+  // Smooth inward current guiding the jet ski gently back into the buoy lane
+  const excess = absLat - softLat;
+  const inwardPush = Math.min(24, excess * 3.0) * dt;
+  st.vx -= outX * inwardPush;
+  st.vz -= outZ * inwardPush;
+
+  // Far outer safety leash so players can never get lost off the horizon, while keeping them free to steer back in
+  const maxLeash = track.courseWidth * (softFactor + 0.65);
+  if (absLat > maxLeash) {
+    st.x = proj.nearestX + outX * maxLeash;
+    st.z = proj.nearestZ + outZ * maxLeash;
+    if (outVel > 0) {
+      st.vx -= outX * outVel;
+      st.vz -= outZ * outVel;
+    }
+  }
+  return true;
+}
+
+/**
  * Rapier3D physics world synchronized with Wave Run GP's shared Gerstner wave spectrum.
  * Handles dynamic jet ski hull bodies, craft-to-craft bumps, buoy pontoon deflections,
- * floating ramp colliders, and outer course boundary barriers.
+ * floating ramp volume sensors, and one-way open-water course boundaries (never trapping craft outside!).
  */
 export class RapierWaterWorld {
   private rapier: typeof RAPIER;
@@ -77,17 +157,21 @@ export class RapierWaterWorld {
   private craftBodies = new Map<string, CraftBodyEntry>();
   private buoyBodies: KinematicPropBody[] = [];
   private rampBodies: KinematicPropBody[] = [];
+  private trackGeom: BuiltTrackGeometry;
+  private softBoundaryFactor: number;
   private disposed = false;
 
   constructor(
     rapier: typeof RAPIER,
-    track: TrackConfig,
+    _track: TrackConfig,
     trackGeom: BuiltTrackGeometry,
     crafts: CraftPhysicsState[],
-    freestyleMode: boolean,
+    _freestyleMode: boolean,
     boundaryRadiusFactor: number
   ) {
     this.rapier = rapier;
+    this.trackGeom = trackGeom;
+    this.softBoundaryFactor = boundaryRadiusFactor;
     // Hydrodynamic gravity & buoyancy are applied explicitly via shared Gerstner sampling
     this.world = new rapier.World({ x: 0, y: 0, z: 0 });
 
@@ -128,65 +212,13 @@ export class RapierWaterWorld {
         baseYOffset: r.height * 0.35,
       });
     }
-
-    // 4. Course boundary barriers (or wide circular arena fence in Freestyle mode)
-    if (freestyleMode) {
-      const segs = 32;
-      const arenaR = 165;
-      const segLen = (Math.PI * 2 * arenaR) / segs;
-      for (let i = 0; i < segs; i++) {
-        const a = (i / segs) * Math.PI * 2;
-        const bx = Math.cos(a) * arenaR;
-        const bz = Math.sin(a) * arenaR;
-        const yaw = Math.atan2(-Math.sin(a), Math.cos(a));
-        const body = this.world.createRigidBody(
-          rapier.RigidBodyDesc.fixed()
-            .setTranslation(bx, 2.0, bz)
-            .setRotation(yawPitchToQuat(yaw, 0))
-        );
-        this.world.createCollider(
-          rapier.ColliderDesc.cuboid(1.2, 6.0, segLen * 0.56).setRestitution(0.45).setFriction(0.1),
-          body
-        );
-      }
-    } else {
-      const samples = trackGeom.samples;
-      const step = Math.max(2, Math.floor(samples.length / 48));
-      const wallOffset = track.courseWidth * boundaryRadiusFactor;
-      for (let i = 0; i < samples.length; i += step) {
-        const s0 = samples[i];
-        const s1 = samples[(i + step) % samples.length];
-        for (const side of [-1, 1]) {
-          const r0x = -s0.dz * side * wallOffset;
-          const r0z = s0.dx * side * wallOffset;
-          const r1x = -s1.dz * side * wallOffset;
-          const r1z = s1.dx * side * wallOffset;
-          const x0 = s0.x + r0x;
-          const z0 = s0.z + r0z;
-          const x1 = s1.x + r1x;
-          const z1 = s1.z + r1z;
-          const mx = (x0 + x1) * 0.5;
-          const mz = (z0 + z1) * 0.5;
-          const segLen = Math.hypot(x1 - x0, z1 - z0);
-          if (segLen < 1) continue;
-          const yaw = Math.atan2(x1 - x0, z1 - z0);
-          const body = this.world.createRigidBody(
-            rapier.RigidBodyDesc.fixed()
-              .setTranslation(mx, 1.8, mz)
-              .setRotation(yawPitchToQuat(yaw, 0))
-          );
-          this.world.createCollider(
-            rapier.ColliderDesc.cuboid(1.1, 6.0, segLen * 0.54).setRestitution(0.42).setFriction(0.08),
-            body
-          );
-        }
-      }
-    }
+    // Note: No two-sided fixed wall barriers — one-way open-water currents in applyOpenWaterBounds()
+    // allow craft that jump or drift out of bounds to always steer cleanly back inside!
   }
 
   public addCraft(craft: CraftPhysicsState): void {
     if (this.disposed || this.craftBodies.has(craft.id)) return;
-    const spec = HULL_SPECS[craft.craft.hullId];
+    const spec = HULL_SPECS[craft.craft.hullId] ?? HULL_SPECS.viper;
     const rbDesc = this.rapier.RigidBodyDesc.dynamic()
       .setTranslation(craft.x, craft.y, craft.z)
       .setLinvel(craft.vx, craft.vy, craft.vz)
@@ -219,19 +251,20 @@ export class RapierWaterWorld {
     waveTime: number,
     dt: number,
     canMove: boolean,
-    engineClass: EngineClassId,
     freestyleMode: boolean
-  ): { results: StepPhysicsResult[]; localBumpImpact: number } {
+  ): { results: StepPhysicsResult[]; localBumpImpact: number; localOutOfBounds: boolean } {
     if (this.disposed) {
-      return {
-        results: crafts.map((c, idx) =>
-          stepCraftPhysics(c, inputs[idx], track, ramps, waveTime, dt, canMove, engineClass, freestyleMode)
-        ),
-        localBumpImpact: 0,
-      };
+      let localOutOfBounds = false;
+      const results = crafts.map((c, idx) => {
+        const res = stepCraftPhysics(c, inputs[idx], track, ramps, waveTime, dt, canMove, freestyleMode);
+        const oob = applyOpenWaterBounds(c, track, this.trackGeom, freestyleMode, this.softBoundaryFactor, dt);
+        if (c.isLocal) localOutOfBounds = oob;
+        return res;
+      });
+      return { results, localBumpImpact: 0, localOutOfBounds };
     }
 
-    // 1. Update kinematic floating buoy & ramp colliders to match the shared Gerstner wave height
+    // 1. Update kinematic floating buoy & ramp sensors to match the shared Gerstner wave height
     for (let i = 0; i < this.buoyBodies.length; i++) {
       const b = this.buoyBodies[i];
       const w = sampleGerstnerWater(b.x, b.z, waveTime, track.waves);
@@ -244,8 +277,8 @@ export class RapierWaterWorld {
       r.body.setNextKinematicRotation(yawPitchToQuat(r.yaw, r.pitch));
     }
 
-    // 2. Compute hydrodynamic buoyancy, jet thrust, wave launch & carving velocities for each craft,
-    //    then feed the target velocities into Rapier dynamic bodies so Rapier resolves all collisions!
+    // 2. Compute hydrodynamic buoyancy, jet thrust, ramp launch & carving velocities for each craft,
+    //    then feed target velocities into Rapier dynamic bodies so Rapier resolves craft/buoy collisions!
     const results: StepPhysicsResult[] = [];
     const preVelocities: { vx: number; vy: number; vz: number }[] = [];
 
@@ -267,7 +300,6 @@ export class RapierWaterWorld {
         waveTime,
         dt,
         canMove,
-        engineClass,
         freestyleMode,
         true // defer position integration to Rapier solver!
       );
@@ -283,12 +315,13 @@ export class RapierWaterWorld {
       }
     }
 
-    // 3. Step Rapier3D physics world (resolves hull-hull bumps, buoy hits & barrier contacts)
+    // 3. Step Rapier3D physics world (resolves hull-hull bumps & buoy deflections)
     this.world.timestep = dt;
     this.world.step();
 
-    // 4. Read back collision-resolved positions & velocities from Rapier
+    // 4. Read back collision-resolved positions & velocities from Rapier and apply one-way open-water bounds
     let localBumpImpact = 0;
+    let localOutOfBounds = false;
     for (let i = 0; i < crafts.length; i++) {
       const st = crafts[i];
       const res = results[i];
@@ -297,7 +330,6 @@ export class RapierWaterWorld {
       const pos = entry.body.translation();
       const vel = entry.body.linvel();
 
-      // Detect collision impulse delta on local player for splash/rumble feedback
       if (st.isLocal && !res.onRamp && !res.rampLaunched) {
         const dvx = vel.x - preVelocities[i].vx;
         const dvz = vel.z - preVelocities[i].vz;
@@ -314,6 +346,14 @@ export class RapierWaterWorld {
       st.vy = res.rampLaunched ? Math.max(vel.y, preVelocities[i].vy) : vel.y;
       st.vz = vel.z;
 
+      // Apply one-way open-water boundary return current (never traps craft outside!)
+      const oob = applyOpenWaterBounds(st, track, this.trackGeom, freestyleMode, this.softBoundaryFactor, dt);
+      if (st.isLocal) localOutOfBounds = oob;
+      if (oob) {
+        entry.body.setTranslation({ x: st.x, y: st.y, z: st.z }, true);
+        entry.body.setLinvel({ x: st.vx, y: st.vy, z: st.vz }, true);
+      }
+
       // Safety floor so a heavy collision never pushes hull deep under water
       if (!res.onRamp && !res.rampLaunched) {
         const w = sampleGerstnerWater(st.x, st.z, waveTime, track.waves);
@@ -327,7 +367,7 @@ export class RapierWaterWorld {
       st.speed = Math.hypot(st.vx, st.vz);
     }
 
-    return { results, localBumpImpact };
+    return { results, localBumpImpact, localOutOfBounds };
   }
 
   public teleportCraft(craft: CraftPhysicsState): void {

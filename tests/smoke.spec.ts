@@ -170,18 +170,15 @@ test.describe('Wave Run GP Automated QA Suite', () => {
     expect(consoleErrors).toEqual([]);
   });
 
-  test('Engine CC classes, difficulty selectors, and Player Options modal work cleanly', async ({ page }) => {
+  test('difficulty selectors, Player Options modal, and removal of CC classes work cleanly', async ({ page }) => {
     const { pageErrors, consoleErrors } = attachErrorCollector(page);
     await page.goto('/');
 
-    // Engine CC class toggling
-    const startBtn = page.getByTestId('start-race-btn');
-    await page.locator('main button', { hasText: '50cc' }).first().click();
-    await expect(startBtn).toContainText('50cc');
-    await page.locator('main button', { hasText: '250cc' }).first().click();
-    await expect(startBtn).toContainText('250cc');
+    // Engine CC classes should no longer be rendered
+    await expect(page.locator('main button', { hasText: /50cc|150cc|250cc/i })).toHaveCount(0);
 
     // Difficulty toggling
+    const startBtn = page.getByTestId('start-race-btn');
     await page.locator('main button', { hasText: 'Champion' }).first().click();
     await expect(startBtn).toContainText('Champion');
     await page.locator('main button', { hasText: 'Rookie' }).first().click();
@@ -205,7 +202,7 @@ test.describe('Wave Run GP Automated QA Suite', () => {
     expect(consoleErrors).toEqual([]);
   });
 
-  test('50cc Freestyle jet ski climbs and launches airborne over the first jump ramp', async ({ browser }) => {
+  test('Freestyle jet ski climbs and launches airborne cleanly over the first jump ramp', async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 640, height: 360 } });
     const page = await context.newPage();
     const { pageErrors, consoleErrors } = attachErrorCollector(page);
@@ -218,14 +215,14 @@ test.describe('Wave Run GP Automated QA Suite', () => {
     await dialog.getByRole('button', { name: /Low/i }).click();
     await dialog.getByRole('button', { name: /Done/i }).click();
 
-    // Select Freestyle tab, choose 50cc, launch directly facing the starter launch ramp at (0, -28)
+    // Select Freestyle tab and launch directly facing the starter launch ramp at (0, -28)
     await page.locator('header button:visible', { hasText: 'Freestyle' }).first().click();
-    await page.locator('main button', { hasText: '50cc' }).first().click();
+    await expect(page.locator('main button', { hasText: /50cc|150cc|250cc/i })).toHaveCount(0);
     await page.getByRole('button', { name: /Launch Freestyle/i }).click();
 
     await expect(page.getByTestId('hud-top-left')).toContainText('Stunt Score', { timeout: 10_000 });
 
-    // Drive straight ahead at full throttle into the ramp in 50cc and verify big airborne launch (> 0.6s air)
+    // Drive straight ahead at full throttle into the ramp and verify smooth airborne launch (> 0.5s air)
     await page.keyboard.down('KeyW');
     await expect
       .poll(

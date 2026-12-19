@@ -2,7 +2,6 @@ import { getTrackById } from '../game/tracks';
 import type {
   CircuitId,
   DailyChallenge,
-  EngineClassId,
   HullId,
   PlayerProgression,
   RaceRewardBreakdown,
@@ -167,7 +166,7 @@ export function generateDailyChallenges(dateKey: string): DailyChallenge[] {
     {
       id: `${dateKey}_races`,
       title: 'Open Water Grinder',
-      description: 'Complete 2 races in any CC class',
+      description: 'Complete 2 races on any course',
       metric: 'races',
       target: 2,
       rewardCredits: 280,
@@ -415,13 +414,12 @@ export function awardRaceRewards(params: {
   current: PlayerProgression;
   position: number;
   isTimeTrial: boolean;
-  engineClass: EngineClassId;
   buoysCleared: number;
   stuntsLanded: number;
   newRecord: boolean;
   isAdmin: boolean;
 }): { progression: PlayerProgression; breakdown: RaceRewardBreakdown } {
-  const { current, position, isTimeTrial, engineClass, buoysCleared, stuntsLanded, newRecord, isAdmin } = params;
+  const { current, position, isTimeTrial, buoysCleared, stuntsLanded, newRecord, isAdmin } = params;
 
   const wonRace = !isTimeTrial && position === 1;
   const nextWinStreak = wonRace ? current.winStreak + 1 : isTimeTrial ? current.winStreak : 0;
@@ -430,15 +428,13 @@ export function awardRaceRewards(params: {
   const baseCredits = isTimeTrial
     ? 140
     : position === 1
-      ? 260
+      ? 280
       : position === 2
-        ? 170
+        ? 185
         : position === 3
-          ? 120
-          : 80;
+          ? 130
+          : 85;
 
-  const ccMult = engineClass === '250cc' ? 1.55 : engineClass === '150cc' ? 1.2 : 1.0;
-  const ccBonusCredits = Math.round(baseCredits * (ccMult - 1));
   const streakPct = wonRace ? Math.min(1.0, Math.max(0, nextWinStreak - 1) * 0.25) : 0;
   const streakBonusCredits = Math.round(baseCredits * streakPct);
   const buoyCredits = buoysCleared * 10;
@@ -447,9 +443,9 @@ export function awardRaceRewards(params: {
   const passMultiplier = hasAllAccessPass(current.ownedItems, isAdmin) ? 2 : 1;
 
   const subtotal =
-    baseCredits + ccBonusCredits + streakBonusCredits + buoyCredits + stuntCredits + recordBonusCredits;
+    baseCredits + streakBonusCredits + buoyCredits + stuntCredits + recordBonusCredits;
   const totalCredits = subtotal * passMultiplier;
-  const totalXp = Math.round((140 + buoysCleared * 6 + stuntsLanded * 28 + (wonRace ? 120 : 40)) * ccMult) * passMultiplier;
+  const totalXp = Math.round(150 + buoysCleared * 6 + stuntsLanded * 28 + (wonRace ? 130 : 45)) * passMultiplier;
 
   const prevLevel = current.level;
   const nextXp = current.xp + totalXp;
@@ -491,7 +487,6 @@ export function awardRaceRewards(params: {
     progression,
     breakdown: {
       baseCredits,
-      ccBonusCredits,
       streakBonusCredits,
       buoyCredits,
       stuntCredits,

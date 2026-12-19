@@ -22,11 +22,9 @@ import {
 } from '../services/progression';
 import {
   DIFFICULTY_PRESETS,
-  ENGINE_CLASS_PRESETS,
   formatRaceTime,
   HULL_SPECS,
   type CircuitId,
-  type EngineClassId,
   type PlayerProgression,
   type RaceDifficulty,
   type TrackId,
@@ -102,11 +100,9 @@ interface TracksViewProps {
   craft: WatercraftConfig;
   racerName: string;
   difficulty: RaceDifficulty;
-  engineClass: EngineClassId;
   progression: PlayerProgression;
   isAdmin: boolean;
   onChangeDifficulty: (diff: RaceDifficulty) => void;
-  onChangeEngineClass: (cc: EngineClassId) => void;
   records: TrackRecord[];
   localUserId: string;
   onStartRace: (trackId: TrackId, mode: 'race' | 'time_trial') => void;
@@ -116,17 +112,14 @@ interface TracksViewProps {
 }
 
 const DIFFICULTY_ORDER: RaceDifficulty[] = ['rookie', 'pro', 'champion'];
-const ENGINE_CLASS_ORDER: EngineClassId[] = ['50cc', '150cc', '250cc'];
 
 export const TracksView: React.FC<TracksViewProps> = ({
   craft,
   racerName,
   difficulty,
-  engineClass,
   progression,
   isAdmin,
   onChangeDifficulty,
-  onChangeEngineClass,
   records,
   localUserId,
   onStartRace,
@@ -159,7 +152,6 @@ export const TracksView: React.FC<TracksViewProps> = ({
 
   const featuredStats = getTrackStats(featured.id);
   const diffPreset = DIFFICULTY_PRESETS[difficulty];
-  const ccPreset = ENGINE_CLASS_PRESETS[engineClass];
 
   return (
     <div className="space-y-8">
@@ -351,42 +343,6 @@ export const TracksView: React.FC<TracksViewProps> = ({
               </div>
             </div>
 
-            {/* Engine CC Class Selector (50cc / 150cc / 250cc) */}
-            <div className="border-t border-white/10 pt-3.5 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-slate-300 flex items-center gap-1.5">
-                  <Zap className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Engine Class</span>
-                </span>
-                <span className="text-[11px] text-slate-400">{ccPreset.tagline}</span>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5 bg-[#09131c] p-1 rounded-lg border border-white/10" role="group" aria-label="Engine Class">
-                {ENGINE_CLASS_ORDER.map((cc) => {
-                  const preset = ENGINE_CLASS_PRESETS[cc];
-                  const active = engineClass === cc;
-                  return (
-                    <button
-                      key={cc}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => onChangeEngineClass(cc)}
-                      className={`py-1.5 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                        active
-                          ? cc === '250cc'
-                            ? 'bg-fuchsia-500 text-slate-950'
-                            : cc === '150cc'
-                              ? 'bg-cyan-500 text-slate-950'
-                              : 'bg-emerald-500 text-slate-950'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
             {/* Adjustable Race Difficulty Selector (applies to every course) */}
             <div className="border-t border-white/10 pt-3.5 space-y-2">
               <div className="flex items-center justify-between text-xs">
@@ -467,7 +423,7 @@ export const TracksView: React.FC<TracksViewProps> = ({
                   className="w-full py-3 px-5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Play className="w-4 h-4 fill-current" />
-                  <span>Start {engineClass} {diffPreset.label} Race</span>
+                  <span>Start {diffPreset.label} Race</span>
                 </button>
                 <button
                   type="button"

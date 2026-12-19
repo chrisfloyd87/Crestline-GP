@@ -139,7 +139,6 @@ interface RoomRecord {
   trackId: string;
   laps: number;
   difficulty: 'rookie' | 'pro' | 'champion';
-  engineClass: '50cc' | '150cc' | '250cc';
   status: 'lobby' | 'countdown' | 'racing' | 'finished';
   maxPlayers: number;
   fillBots: boolean;
@@ -162,7 +161,6 @@ const VALID_TRACKS = new Set([
   'biolum-lagoon',
 ]);
 const VALID_DIFFICULTIES = new Set(['rookie', 'pro', 'champion']);
-const VALID_ENGINE_CLASSES = new Set(['50cc', '150cc', '250cc']);
 const rooms = new Map<string, RoomRecord>();
 const clientToRoom = new Map<string, string>();
 const allSockets = new Map<string, WebSocket>();
@@ -186,7 +184,6 @@ function serializeRoom(room: RoomRecord) {
     trackId: room.trackId,
     laps: room.laps,
     difficulty: room.difficulty,
-    engineClass: room.engineClass,
     status: room.status,
     maxPlayers: room.maxPlayers,
     fillBots: room.fillBots,
@@ -527,10 +524,6 @@ async function startServer(): Promise<void> {
             typeof msg.difficulty === 'string' && VALID_DIFFICULTIES.has(msg.difficulty)
               ? (msg.difficulty as 'rookie' | 'pro' | 'champion')
               : 'pro',
-          engineClass:
-            typeof msg.engineClass === 'string' && VALID_ENGINE_CLASSES.has(msg.engineClass)
-              ? (msg.engineClass as '50cc' | '150cc' | '250cc')
-              : '150cc',
           status: 'lobby',
           maxPlayers: 6,
           fillBots,
@@ -634,9 +627,6 @@ async function startServer(): Promise<void> {
         }
         if (typeof msg.difficulty === 'string' && VALID_DIFFICULTIES.has(msg.difficulty)) {
           room.difficulty = msg.difficulty as 'rookie' | 'pro' | 'champion';
-        }
-        if (typeof msg.engineClass === 'string' && VALID_ENGINE_CLASSES.has(msg.engineClass)) {
-          room.engineClass = msg.engineClass as '50cc' | '150cc' | '250cc';
         }
         broadcastToRoom(room, { type: 'room:updated', room: serializeRoom(room) });
         broadcastRoomList();
