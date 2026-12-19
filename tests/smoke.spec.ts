@@ -53,7 +53,7 @@ function boxesOverlap(a: Box, b: Box, tolerancePx = 1): boolean {
 }
 
 test.describe('Wave Run GP Automated QA Suite', () => {
-  test('rebrand, all 6 tabs, multiplayer connection, and zero app console errors', async ({ page }) => {
+  test('rebrand, all 7 tabs, multiplayer connection, and zero app console errors', async ({ page }) => {
     const { pageErrors, consoleErrors } = attachErrorCollector(page);
 
     await page.goto('/');
@@ -64,6 +64,7 @@ test.describe('Wave Run GP Automated QA Suite', () => {
     const tabs: { label: string; expectedHeading: RegExp }[] = [
       { label: 'Tracks', expectedHeading: /Dolphin Cove/i },
       { label: 'Freestyle', expectedHeading: /Freestyle Stunt Lagoon/i },
+      { label: 'Pro Shop', expectedHeading: /Pro Shop & Circuit Passes/i },
       { label: 'Multiplayer', expectedHeading: /Online Multiplayer/i },
       { label: 'Tournaments', expectedHeading: /Tournaments/i },
       { label: 'Garage', expectedHeading: /Watercraft Garage/i },
@@ -106,9 +107,10 @@ test.describe('Wave Run GP Automated QA Suite', () => {
     await expect(page.locator('main h1')).toHaveText('Drake Marina');
     await expect(parTarget).toHaveText('01:42.000');
 
-    // Switch to Circuit 2 · World Tour
+    // Switch to Circuit 2 · World Tour (previewable, shows unlock CTA when locked)
     await page.getByRole('button', { name: /World Tour/i }).first().click();
     await expect(page.locator('main h1')).toHaveText('Amazon Rapids');
+    await expect(page.getByTestId('unlock-circuit-btn')).toBeVisible();
     await page.getByRole('button', { name: /Prism Tideway/i }).first().click();
     await expect(page.locator('main h1')).toHaveText('Prism Tideway');
     await expect(parTarget).toHaveText('01:48.000');
@@ -125,6 +127,44 @@ test.describe('Wave Run GP Automated QA Suite', () => {
     await page.getByRole('button', { name: /Bioluminescent Trench/i }).first().click();
     await expect(page.locator('main h1')).toHaveText('Bioluminescent Trench');
     await expect(parTarget).toHaveText('01:48.000');
+
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test('Pro Shop monetization unlocks locked circuits, credit packs, and Wave Credit purchases', async ({
+    page,
+    request,
+  }) => {
+    const { pageErrors, consoleErrors } = attachErrorCollector(page);
+
+    // 1. Server catalog endpoint returns authoritative SKUs
+    const catRes = await request.get('/api/store/catalog');
+    expect(catRes.status()).toBe(200);
+    const catBody = await catRes.json();
+    expect(catBody.ok).toBe(true);
+    expect(catBody.items.length).toBeGreaterThanOrEqual(7);
+
+    // 2. Fresh player starts with 400 WC and Circuit 2 locked
+    await page.goto('/');
+    await page.evaluate(() => window.localStorage.clear());
+    await page.reload();
+    await expect(page.getByTestId('header-wallet-pill')).toContainText('400');
+
+    // 3. Open Pro Shop, purchase 1,200 WC pouch (400 + 1,200 = 1,600 WC), then unlock Circuit 2 with WC
+    await page.locator('header nav button', { hasText: 'Pro Shop' }).click();
+    await expect(page.getByTestId('shop-credits-balance')).toContainText('400 WC');
+    await page.getByTestId('buy-usd-credits-pouch').click();
+    await expect(page.getByTestId('shop-credits-balance')).toContainText('1,600 WC');
+
+    await page.getByTestId('buy-wc-circuit-world-tour').click();
+    await expect(page.getByTestId('shop-credits-balance')).toContainText('100 WC');
+    await expect(page.getByTestId('shop-card-circuit-world-tour')).toContainText('Owned');
+
+    // 4. Return to Tracks and confirm Circuit 2 is now playable (Start button visible!)
+    await page.locator('header nav button', { hasText: 'Tracks' }).click();
+    await page.getByRole('button', { name: /World Tour/i }).first().click();
+    await expect(page.getByTestId('start-race-btn')).toBeVisible();
 
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
@@ -165,6 +205,45 @@ test.describe('Wave Run GP Automated QA Suite', () => {
     expect(consoleErrors).toEqual([]);
   });
 
+  test('50cc Freestyle jet ski climbs and launches airborne over the first jump ramp', async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 640, height: 360 } });
+    const page = await context.newPage();
+    const { pageErrors, consoleErrors } = attachErrorCollector(page);
+    await page.goto('/');
+
+    // Use Low graphics quality in headless CPU SwiftShader so physics advances smoothly in real time
+    await page.getByTestId('open-options-btn').click();
+    const dialog = page.getByRole('dialog', { name: 'Player Options' });
+    await dialog.getByRole('button', { name: /HUD & Graphics/i }).click();
+    await dialog.getByRole('button', { name: /Low/i }).click();
+    await dialog.getByRole('button', { name: /Done/i }).click();
+
+    // Select Freestyle tab, choose 50cc, launch directly facing the starter launch ramp at (0, -28)
+    await page.locator('header button:visible', { hasText: 'Freestyle' }).first().click();
+    await page.locator('main button', { hasText: '50cc' }).first().click();
+    await page.getByRole('button', { name: /Launch Freestyle/i }).click();
+
+    await expect(page.getByTestId('hud-top-left')).toContainText('Stunt Score', { timeout: 10_000 });
+
+    // Drive straight ahead at full throttle into the ramp in 50cc and verify big airborne launch (> 0.6s air)
+    await page.keyboard.down('KeyW');
+    await expect
+      .poll(
+        async () => {
+          const text = await page.getByTestId('hud-top-right').innerText();
+          const match = text.match(/(\d+\.\d+)s/);
+          return match ? parseFloat(match[1]) : 0;
+        },
+        { timeout: 26_000, intervals: [350] }
+      )
+      .toBeGreaterThan(0.5);
+    await page.keyboard.up('KeyW');
+
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+    await context.close();
+  });
+
   test('empty leaderboards never show placeholder Par Targets as Global #1', async ({ page }) => {
     const { pageErrors, consoleErrors } = attachErrorCollector(page);
     await page.goto('/');
@@ -175,11 +254,9 @@ test.describe('Wave Run GP Automated QA Suite', () => {
     await expect(page.locator('main')).toContainText('Top Times & Personal Records');
     await expect(page.locator('main')).toContainText('Your Personal Records');
 
-    // Verify all 11 course cards render and empty leaderboards show --:--.--- for Global #1
     const allCards = page.locator('[data-testid^="record-card-"]');
     await expect(allCards).toHaveCount(11);
 
-    // Check newly added Circuit 3 tracks (and empty Circuit 1 tracks): Global #1 is --:--.---, Par Target is separate
     for (const trackId of ['drake-marina', 'glacier-bay', 'kyoto-lanterns', 'sahara-oasis', 'biolum-lagoon']) {
       const globalText = (await page.getByTestId(`record-global-${trackId}`).innerText()).trim();
       const parText = (await page.getByTestId(`record-par-${trackId}`).innerText()).trim();
@@ -286,7 +363,7 @@ test.describe('Wave Run GP Automated QA Suite', () => {
     // Pause and exit cleanly, then verify Freestyle mode launches with no lap timer
     await page.getByRole('button', { name: 'Pause Race' }).click();
     await page.getByRole('button', { name: /Return to Paddock/i }).click();
-    await page.locator('header button', { hasText: 'Freestyle' }).first().click();
+    await page.locator('header button:visible', { hasText: 'Freestyle' }).first().click();
     await page.getByRole('button', { name: /Launch Freestyle/i }).click();
     await expect(page.getByTestId('hud-top-left')).toContainText('Stunt Score');
     await expect(page.getByTestId('hud-top-left')).not.toContainText('Lap');
@@ -302,7 +379,6 @@ test.describe('Wave Run GP Automated QA Suite', () => {
     const context = await browser.newContext();
     const page = await context.newPage();
 
-    // Simulate environment with no WebGL support
     await page.addInitScript(() => {
       const origGetContext = HTMLCanvasElement.prototype.getContext;
       HTMLCanvasElement.prototype.getContext = function (

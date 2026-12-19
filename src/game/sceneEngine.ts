@@ -243,6 +243,7 @@ export class JetSkiRaceEngine {
   private freestyleScore = 0;
   private freestyleCombo = 0;
   private freestyleComboTimer = 0;
+  private buoyStreak = 0;
   private bestAirTimeMs = 0;
 
   private frameId = 0;
@@ -1147,8 +1148,8 @@ export class JetSkiRaceEngine {
     const rightZ = -Math.sin(start.yaw);
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
 
-    // Place local craft on front-center-left of starting grid
-    const localOffset = this.options.mode === 'time_trial' ? 0 : -4.8;
+    // Place local craft dead-center in Time Trial / Freestyle, or front-left on multi-racer grid
+    const localOffset = this.options.mode === 'time_trial' || this.isFreestyle ? 0 : -4.8;
     const lx = start.x + rightX * localOffset - fwdX * 5.5;
     const lz = start.z + rightZ * localOffset - fwdZ * 5.5;
     const lw = sampleGerstnerWater(lx, lz, this.waveClock, this.track.waves);
@@ -1651,12 +1652,17 @@ export class JetSkiRaceEngine {
           state.turboLevel = Math.min(5, state.turboLevel + 1);
           state.consecutiveMisses = 0;
           if (isLocal) {
-            this.audio.playBuoyPass(state.turboLevel);
+            this.buoyStreak += 1;
+            this.audio.playBuoyPass(state.turboLevel, this.buoyStreak);
+            const streakSuffix = this.buoyStreak >= 3 ? ` · HOT STREAK x${this.buoyStreak}!` : '';
             this.buoyBanner = {
-              text: state.turboLevel === 5 ? 'MAX TURBO!' : `BUOY CLEAR · POWER ${state.turboLevel}/5`,
+              text:
+                state.turboLevel === 5
+                  ? `MAX TURBO!${streakSuffix}`
+                  : `BUOY CLEAR · POWER ${state.turboLevel}/5${streakSuffix}`,
               kind: 'hit',
             };
-            this.buoyBannerTimer = 1.25;
+            this.buoyBannerTimer = 1.3;
             // Live sector split delta vs target lap pace at every 4th buoy
             if ((state.nextBuoyIndex + 1) % 4 === 0) {
               const lapElapsed = this.raceElapsedMs - state.lapStartTimeMs;
@@ -1679,6 +1685,7 @@ export class JetSkiRaceEngine {
           state.turboLevel = 0;
           state.consecutiveMisses += 1;
           if (isLocal) {
+            this.buoyStreak = 0;
             this.audio.playBuoyMiss();
             this.buoyBanner = { text: 'BUOY MISSED · TURBO RESET', kind: 'miss' };
             this.buoyBannerTimer = 1.45;
@@ -2247,6 +2254,7 @@ export class JetSkiRaceEngine {
       stuntsLanded: st.stuntsLanded,
       freestyleScore: this.freestyleScore,
       freestyleCombo: this.freestyleCombo,
+      buoyStreak: this.buoyStreak,
       stuntBanner: this.stuntBanner,
       buoyBanner: this.buoyBanner,
       nextBuoySide: nextBuoy ? nextBuoy.side : null,
@@ -2343,6 +2351,7 @@ export class JetSkiRaceEngine {
       const subDt = dt / subSteps;
       const canMove = this.phase !== 'countdown';
       let boostTriggered = false;
+      let rampLaunched = false;
       let maxSplash = 0;
       let bumpImpact = 0;
       let stuntCompleted: string | null = null;
@@ -2373,6 +2382,7 @@ export class JetSkiRaceEngine {
           );
           const localStep = stepped.results[0];
           if (localStep.boostTriggered) boostTriggered = true;
+          if (localStep.rampLaunched) rampLaunched = true;
           if (localStep.splash > maxSplash) maxSplash = localStep.splash;
           if (localStep.stuntCompleted) {
             stuntCompleted = localStep.stuntCompleted;
@@ -2392,6 +2402,7 @@ export class JetSkiRaceEngine {
             this.isFreestyle
           );
           if (localStep.boostTriggered) boostTriggered = true;
+          if (localStep.rampLaunched) rampLaunched = true;
           if (localStep.splash > maxSplash) maxSplash = localStep.splash;
           if (localStep.stuntCompleted) {
             stuntCompleted = localStep.stuntCompleted;
@@ -2445,6 +2456,15 @@ export class JetSkiRaceEngine {
         this.audio.playBoost();
         this.emitBoostBurst(this.localState);
         this.triggerRumble(0.55, 0.35, 220);
+      }
+      if (rampLaunched) {
+        this.audio.playRampLaunch();
+        this.emitBoostBurst(this.localState);
+        this.triggerRumble(0.45, 0.28, 160);
+        this.stuntBanner = this.isFreestyle
+          ? 'MEGA RAMP LAUNCH · TAP STUNT!'
+          : 'RAMP LAUNCH · TAP SPACE FOR STUNT!';
+        this.stuntBannerTimer = 1.45;
       }
       if (maxSplash > 0.45) {
         this.audio.playSplash(maxSplash);

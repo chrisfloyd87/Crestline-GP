@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { Megaphone, Settings, Shield } from 'lucide-react';
+import { Coins, Flame, Megaphone, Settings, Shield, Sparkles } from 'lucide-react';
 import {
   auth,
   createTournament,
@@ -35,11 +35,25 @@ import {
   saveLocalRecord,
   savePlayerOptions,
 } from './services/localRecords';
+import {
+  awardFreestyleSessionRewards,
+  awardRaceRewards,
+  claimDailyChallenge,
+  computeLevelFromXp,
+  grantStoreItem,
+  isHullUnlocked,
+  isTrackUnlocked,
+  loadProgression,
+  purchaseWithWaveCredits,
+} from './services/progression';
+import { checkoutStoreItem } from './services/storeService';
 import { DEFAULT_ADMIN_STATUS, fetchVerifiedAdminRole } from './services/adminService';
 import { MultiplayerClient, type MultiplayerConnectionStatus } from './services/multiplayerClient';
+import { TRACKS } from './game/tracks';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { TracksView } from './components/TracksView';
 import { FreestyleView } from './components/FreestyleView';
+import { ShopView } from './components/ShopView';
 import { GarageView } from './components/GarageView';
 import { MultiplayerView } from './components/MultiplayerView';
 import { TournamentsView } from './components/TournamentsView';
@@ -54,10 +68,13 @@ import type {
   MultiplayerRoomSummary,
   PlayerOptions,
   PlayerProfile,
+  PlayerProgression,
   RaceDifficulty,
   RaceFinishEntry,
   RaceMode,
+  RaceRewardBreakdown,
   RemoteRacerPacket,
+  StoreItemId,
   TournamentDoc,
   TrackId,
   TrackRecord,
@@ -79,6 +96,7 @@ interface ActiveRaceSession {
 const NAV_ITEMS: { id: ActiveTab; label: string }[] = [
   { id: 'tracks', label: 'Tracks' },
   { id: 'freestyle', label: 'Freestyle' },
+  { id: 'shop', label: 'Pro Shop' },
   { id: 'multiplayer', label: 'Multiplayer' },
   { id: 'tournaments', label: 'Tournaments' },
   { id: 'garage', label: 'Garage' },
@@ -99,10 +117,31 @@ export default function App() {
   const [difficulty, setDifficulty] = useState<RaceDifficulty>(() => loadLocalDifficulty());
   const [engineClass, setEngineClass] = useState<EngineClassId>(() => loadLocalEngineClass());
   const [playerOptions, setPlayerOptions] = useState<PlayerOptions>(() => loadPlayerOptions());
+  const [progression, setProgression] = useState<PlayerProgression>(() => loadProgression());
+  const [rewardToast, setRewardToast] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState<string | null>(null);
 
   const isVerifiedAdmin = Boolean(adminStatus.isAdmin && adminStatus.verifiedByServer && user);
+  const levelInfo = useMemo(() => computeLevelFromXp(progression.xp), [progression.xp]);
+
+  const showRewardToast = useCallback((msg: string) => {
+    setRewardToast(msg);
+    window.setTimeout(() => setRewardToast(null), 4000);
+  }, []);
+
+  // Handle Stripe Checkout return query param if live Stripe is configured
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const purchasedId = params.get('checkout_success') as StoreItemId | null;
+    if (purchasedId) {
+      setProgression((prev) => grantStoreItem(prev, purchasedId));
+      showRewardToast('Pro Shop purchase complete! Your new unlock is ready.');
+      const url = new URL(window.location.href);
+      url.searchParams.delete('checkout_success');
+      window.history.replaceState({}, '', url.toString());
+    }
+  }, [showRewardToast]);
 
   const handleChangeDifficulty = (next: RaceDifficulty) => {
     setDifficulty(next);
@@ -117,6 +156,32 @@ export default function App() {
   const handleChangePlayerOptions = (next: PlayerOptions) => {
     setPlayerOptions(next);
     savePlayerOptions(next);
+  };
+
+  const handleBuyWithCredits = (itemId: StoreItemId) => {
+    const res = purchaseWithWaveCredits(progression, itemId, isVerifiedAdmin);
+    if (res.ok) {
+      setProgression(res.progression);
+    }
+    return { ok: res.ok, error: res.error };
+  };
+
+  const handleBuyWithUsd = async (itemId: StoreItemId) => {
+    const res = await checkoutStoreItem(itemId, user);
+    if (res.mode === 'stripe' && res.checkoutUrl) {
+      window.location.href = res.checkoutUrl;
+      return { ok: true, message: res.message };
+    }
+    setProgression((prev) => grantStoreItem(prev, itemId));
+    return { ok: true, message: res.message };
+  };
+
+  const handleClaimChallenge = (challengeId: string) => {
+    const res = claimDailyChallenge(progression, challengeId, isVerifiedAdmin);
+    if (res.ok) {
+      setProgression(res.progression);
+      showRewardToast(`Challenge Claimed! +${res.creditsEarned.toLocaleString()} WC · +${res.xpEarned} XP`);
+    }
   };
 
   // Records & Tournaments
@@ -296,7 +361,9 @@ export default function App() {
 
   const handleSaveGarage = async (nextName: string, nextCraft: WatercraftConfig) => {
     const cleanName = sanitizeRacerName(nextName);
-    const cleanCraft = sanitizeCraft(nextCraft, isVerifiedAdmin);
+    const hullAllowed = isHullUnlocked(nextCraft.hullId, progression.ownedItems, isVerifiedAdmin);
+    const guardedCraft = hullAllowed ? nextCraft : { ...nextCraft, hullId: 'viper' as const };
+    const cleanCraft = sanitizeCraft(guardedCraft, isVerifiedAdmin);
     setRacerName(cleanName);
     setCraft(cleanCraft);
     saveLocalRacerName(cleanName);
@@ -311,6 +378,11 @@ export default function App() {
   };
 
   const handleStartSoloRace = (trackId: TrackId, mode: 'race' | 'time_trial') => {
+    if (!isTrackUnlocked(trackId, progression.ownedItems, isVerifiedAdmin)) {
+      setActiveTab('shop');
+      showRewardToast('Unlock this Circuit in the Pro Shop using Wave Credits or Instant Pass!');
+      return;
+    }
     remoteRacersRef.current = [];
     setRaceSession({
       key: Date.now(),
@@ -347,8 +419,51 @@ export default function App() {
     });
   };
 
+  const handleNextCourse = useCallback(() => {
+    setRaceSession((prev) => {
+      if (!prev || prev.mode === 'multiplayer' || prev.mode === 'tournament') return null;
+      const unlockedTracks = TRACKS.filter((t) =>
+        isTrackUnlocked(t.id, progression.ownedItems, isVerifiedAdmin)
+      );
+      if (unlockedTracks.length === 0) return null;
+      const idx = unlockedTracks.findIndex((t) => t.id === prev.trackId);
+      const nextTrack = unlockedTracks[(idx + 1) % unlockedTracks.length];
+      return {
+        ...prev,
+        key: Date.now(),
+        trackId: nextTrack.id,
+      };
+    });
+  }, [progression.ownedItems, isVerifiedAdmin]);
+
+  const handleExitFreestyle = useCallback(
+    (freestyleScore: number, stuntsLanded: number) => {
+      if (freestyleScore > 0 || stuntsLanded > 0) {
+        setProgression((prev) => {
+          const { progression: next, creditsEarned, xpEarned } = awardFreestyleSessionRewards({
+            current: prev,
+            freestyleScore,
+            stuntsLanded,
+            isAdmin: isVerifiedAdmin,
+          });
+          if (creditsEarned > 0) {
+            showRewardToast(
+              `Freestyle Session Banked! +${creditsEarned.toLocaleString()} WC · +${xpEarned} XP`
+            );
+          }
+          return next;
+        });
+      }
+      setRaceSession(null);
+    },
+    [isVerifiedAdmin, showRewardToast]
+  );
+
   const handleRaceFinished = useCallback(
-    async (results: RaceFinishEntry[], recordedGhost: GhostSample[]): Promise<{ newRecord: boolean }> => {
+    async (
+      results: RaceFinishEntry[],
+      recordedGhost: GhostSample[]
+    ): Promise<{ newRecord: boolean; rewardBreakdown?: RaceRewardBreakdown }> => {
       if (!raceSession || raceSession.mode === 'freestyle') return { newRecord: false };
       const localRes = results.find((r) => r.isLocal);
       if (!localRes) return { newRecord: false };
@@ -377,6 +492,23 @@ export default function App() {
       if (raceSession.mode === 'time_trial' && newRecord && recordedGhost.length > 5) {
         saveGhostReplay(raceSession.trackId, recordedGhost);
       }
+
+      // Compute & persist addictive Wave Credits, XP, Win Streak & Daily Challenge rewards
+      let breakdown: RaceRewardBreakdown | undefined;
+      setProgression((prev) => {
+        const res = awardRaceRewards({
+          current: prev,
+          position: localRes.position,
+          isTimeTrial: raceSession.mode === 'time_trial',
+          engineClass: raceSession.engineClass,
+          buoysCleared: localRes.buoysCleared,
+          stuntsLanded: localRes.stuntsLanded,
+          newRecord,
+          isAdmin: isVerifiedAdmin,
+        });
+        breakdown = res.breakdown;
+        return res.progression;
+      });
 
       // Sync verified record & tournament leg to Firestore if signed in
       if (user) {
@@ -415,9 +547,19 @@ export default function App() {
         }
       }
 
-      return { newRecord };
+      return { newRecord, rewardBreakdown: breakdown };
     },
-    [raceSession, localUserId, racerName, craft, user, profile, refreshLeaderboards, refreshTournaments]
+    [
+      raceSession,
+      localUserId,
+      racerName,
+      craft,
+      user,
+      profile,
+      isVerifiedAdmin,
+      refreshLeaderboards,
+      refreshTournaments,
+    ]
   );
 
   const activePersonalBestMs = useMemo(() => {
@@ -439,7 +581,7 @@ export default function App() {
       <div className="min-h-screen bg-[#09131c] text-slate-100 flex flex-col overflow-x-hidden">
         {/* Top Bar */}
         <header className="sticky top-0 z-30 bg-[#09131c]/98 backdrop-blur-md border-b border-white/10 shadow-sm shadow-black/40">
-          <div className="max-w-7xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-4 sm:gap-6">
+          <div className="max-w-7xl mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-3 sm:gap-5">
             {/* Zone 1: Brand Wordmark */}
             <button
               type="button"
@@ -458,10 +600,11 @@ export default function App() {
               )}
             </button>
 
-            {/* Zone 2: 6 Clean Single-Line Nav Links */}
-            <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+            {/* Zone 2: Clean Single-Line Nav Links */}
+            <nav className="hidden lg:flex items-center gap-5 text-sm font-medium">
               {NAV_ITEMS.map((item) => {
                 const active = activeTab === item.id;
+                const isShop = item.id === 'shop';
                 return (
                   <button
                     key={item.id}
@@ -472,8 +615,12 @@ export default function App() {
                     }}
                     className={`py-5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       active
-                        ? 'border-cyan-400 text-white'
-                        : 'border-transparent text-slate-400 hover:text-slate-100'
+                        ? isShop
+                          ? 'border-amber-400 text-amber-300'
+                          : 'border-cyan-400 text-white'
+                        : isShop
+                          ? 'border-transparent text-amber-300/80 hover:text-amber-200'
+                          : 'border-transparent text-slate-400 hover:text-slate-100'
                     }`}
                   >
                     {item.label}
@@ -482,8 +629,32 @@ export default function App() {
               })}
             </nav>
 
-            {/* Zone 3: Options + Auth */}
+            {/* Zone 3: Wallet/Level Pill + Options + Auth */}
             <div className="shrink-0 flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="header-wallet-pill"
+                onClick={() => {
+                  setRaceSession(null);
+                  setActiveTab('shop');
+                }}
+                title="Wave Credits & Driver Level — Open Pro Shop"
+                className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#0f1e2c] hover:bg-slate-800 border border-amber-400/30 text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <span className="text-cyan-300 font-mono">Lv.{levelInfo.level}</span>
+                <span className="text-white/20" aria-hidden="true">|</span>
+                <span className="inline-flex items-center gap-1 text-amber-300 font-mono tabular-nums">
+                  <Coins className="w-3.5 h-3.5 text-amber-400" />
+                  <span>{progression.credits.toLocaleString()}</span>
+                </span>
+                {progression.winStreak > 0 && (
+                  <span className="inline-flex items-center gap-0.5 text-orange-400 font-mono">
+                    <Flame className="w-3.5 h-3.5" />
+                    <span>{progression.winStreak}</span>
+                  </span>
+                )}
+              </button>
+
               <button
                 type="button"
                 aria-label="Open Options"
@@ -515,8 +686,8 @@ export default function App() {
             </div>
           </div>
 
-          {/* Compact Mobile Nav Bar */}
-          <div className="md:hidden border-t border-white/10 px-4 py-2 flex items-center justify-between gap-2 overflow-x-auto">
+          {/* Compact Tablet/Mobile Nav Bar */}
+          <div className="lg:hidden border-t border-white/10 px-4 py-2 flex items-center justify-between gap-2 overflow-x-auto">
             {NAV_ITEMS.map((item) => (
               <button
                 key={item.id}
@@ -528,7 +699,9 @@ export default function App() {
                 className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === item.id
                     ? 'bg-slate-800 text-white'
-                    : 'text-slate-400'
+                    : item.id === 'shop'
+                      ? 'text-amber-300'
+                      : 'text-slate-400'
                 }`}
               >
                 {item.label}
@@ -548,6 +721,24 @@ export default function App() {
                 type="button"
                 onClick={() => setAnnouncement(null)}
                 className="text-amber-300/80 hover:text-white text-[11px] cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
+        {rewardToast && (
+          <div className="bg-emerald-500/15 border-b border-emerald-400/35">
+            <div className="max-w-7xl mx-auto px-5 sm:px-8 py-2 flex items-center justify-between gap-3 text-xs text-emerald-200 font-medium">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span>{rewardToast}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRewardToast(null)}
+                className="text-emerald-300/80 hover:text-white text-[11px] cursor-pointer"
               >
                 Dismiss
               </button>
@@ -578,12 +769,16 @@ export default function App() {
               racerName={racerName}
               difficulty={difficulty}
               engineClass={engineClass}
+              progression={progression}
+              isAdmin={isVerifiedAdmin}
               onChangeDifficulty={handleChangeDifficulty}
               onChangeEngineClass={handleChangeEngineClass}
               records={mergedRecords}
               localUserId={localUserId}
               onStartRace={handleStartSoloRace}
               onOpenGarage={() => setActiveTab('garage')}
+              onOpenShop={() => setActiveTab('shop')}
+              onClaimChallenge={handleClaimChallenge}
             />
           )}
 
@@ -597,6 +792,16 @@ export default function App() {
               onChangeEngineClass={handleChangeEngineClass}
               onStartFreestyle={handleStartFreestyle}
               onOpenGarage={() => setActiveTab('garage')}
+            />
+          )}
+
+          {activeTab === 'shop' && (
+            <ShopView
+              progression={progression}
+              isAdmin={isVerifiedAdmin}
+              onBuyWithCredits={handleBuyWithCredits}
+              onBuyWithUsd={handleBuyWithUsd}
+              onClaimChallenge={handleClaimChallenge}
             />
           )}
 
@@ -675,6 +880,8 @@ export default function App() {
               racerName={racerName}
               signedIn={Boolean(user)}
               isAdmin={isVerifiedAdmin}
+              ownedItems={progression.ownedItems}
+              onOpenShop={() => setActiveTab('shop')}
               onSave={handleSaveGarage}
             />
           )}
@@ -725,6 +932,12 @@ export default function App() {
                 : undefined
             }
             onRaceFinished={handleRaceFinished}
+            onExitFreestyle={handleExitFreestyle}
+            onNextCourse={
+              raceSession.mode === 'race' || raceSession.mode === 'time_trial'
+                ? handleNextCourse
+                : undefined
+            }
             onRematch={() =>
               setRaceSession((prev) => (prev ? { ...prev, key: Date.now() } : null))
             }

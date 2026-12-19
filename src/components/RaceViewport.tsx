@@ -6,6 +6,7 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
+  Coins,
   Flag,
   Flame,
   Gamepad2,
@@ -14,6 +15,7 @@ import {
   RefreshCw,
   RotateCcw,
   Settings,
+  Sparkles,
   Trophy,
   Volume2,
   VolumeX,
@@ -33,6 +35,7 @@ import {
   type RaceDifficulty,
   type RaceFinishEntry,
   type RaceMode,
+  type RaceRewardBreakdown,
   type RaceTelemetry,
   type RemoteRacerPacket,
   type TrackId,
@@ -58,7 +61,12 @@ interface RaceViewportProps {
   personalBestMs?: number | null;
   remoteRacersRef: React.MutableRefObject<RemoteRacerPacket[]>;
   onSendNetworkState?: (packet: RemoteRacerPacket) => void;
-  onRaceFinished: (results: RaceFinishEntry[], recordedGhost: GhostSample[]) => Promise<{ newRecord: boolean }>;
+  onRaceFinished: (
+    results: RaceFinishEntry[],
+    recordedGhost: GhostSample[]
+  ) => Promise<{ newRecord: boolean; rewardBreakdown?: RaceRewardBreakdown }>;
+  onExitFreestyle?: (freestyleScore: number, stuntsLanded: number) => void;
+  onNextCourse?: () => void;
   onRematch: () => void;
   onExit: () => void;
 }
@@ -107,6 +115,8 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
   remoteRacersRef,
   onSendNetworkState,
   onRaceFinished,
+  onExitFreestyle,
+  onNextCourse,
   onRematch,
   onExit,
 }) => {
@@ -145,6 +155,7 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
     stuntsLanded: 0,
     freestyleScore: 0,
     freestyleCombo: 1,
+    buoyStreak: 0,
     stuntBanner: null,
     buoyBanner: null,
     nextBuoySide: isFreestyle ? null : (trackGeom.buoys[0]?.side ?? null),
@@ -164,6 +175,7 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
   const [paused, setPaused] = useState(false);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [isNewRecord, setIsNewRecord] = useState(false);
+  const [rewardBreakdown, setRewardBreakdown] = useState<RaceRewardBreakdown | null>(null);
   const [savingRecord, setSavingRecord] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [retryKey, setRetryKey] = useState(0);
@@ -274,7 +286,10 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
         onFinish: (results, recordedGhost) => {
           setSavingRecord(true);
           void onFinishRef.current(results, recordedGhost)
-            .then((res) => setIsNewRecord(res.newRecord))
+            .then((res) => {
+              setIsNewRecord(res.newRecord);
+              if (res.rewardBreakdown) setRewardBreakdown(res.rewardBreakdown);
+            })
             .finally(() => setSavingRecord(false));
         },
         onSendNetworkState: (pkt) => {
@@ -545,38 +560,50 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
           </div>
         )}
 
-        {/* Next Slalom Buoy Callout */}
+        {/* Next Slalom Buoy Callout + Live Buoy Chain Streak */}
         {!isFreestyle && telemetry.phase === 'racing' && telemetry.nextBuoySide && (
-          <div
-            className={`bg-[#09131c]/82 border border-white/15 rounded-lg flex items-center w-fit ${
-              isLandscapeMobile ? 'px-2.5 py-1 gap-2' : 'px-3.5 py-2 gap-3'
-            }`}
-          >
-            <span
-              className={`rounded-sm shrink-0 ${
-                isLandscapeMobile ? 'w-2.5 h-2.5' : 'w-3.5 h-3.5'
-              } ${telemetry.nextBuoySide === 'right' ? 'bg-red-500' : 'bg-yellow-400'}`}
-            />
+          <div className="flex items-center gap-1.5">
             <div
-              className={`font-semibold text-white tracking-wide flex items-center gap-1 ${
-                isLandscapeMobile ? 'text-[11px]' : 'text-xs'
+              className={`bg-[#09131c]/82 border border-white/15 rounded-lg flex items-center w-fit ${
+                isLandscapeMobile ? 'px-2.5 py-1 gap-2' : 'px-3.5 py-2 gap-3'
               }`}
             >
-              {telemetry.nextBuoySide === 'right' ? (
-                <>
-                  <span>Right</span>
-                  <ArrowRight className="w-3.5 h-3.5 text-red-400" />
-                </>
-              ) : (
-                <>
-                  <ArrowLeft className="w-3.5 h-3.5 text-yellow-300" />
-                  <span>Left</span>
-                </>
-              )}
-              <span className="text-slate-400 font-mono tabular-nums ml-0.5">
-                {telemetry.nextBuoyDist}m
-              </span>
+              <span
+                className={`rounded-sm shrink-0 ${
+                  isLandscapeMobile ? 'w-2.5 h-2.5' : 'w-3.5 h-3.5'
+                } ${telemetry.nextBuoySide === 'right' ? 'bg-red-500' : 'bg-yellow-400'}`}
+              />
+              <div
+                className={`font-semibold text-white tracking-wide flex items-center gap-1 ${
+                  isLandscapeMobile ? 'text-[11px]' : 'text-xs'
+                }`}
+              >
+                {telemetry.nextBuoySide === 'right' ? (
+                  <>
+                    <span>Right</span>
+                    <ArrowRight className="w-3.5 h-3.5 text-red-400" />
+                  </>
+                ) : (
+                  <>
+                    <ArrowLeft className="w-3.5 h-3.5 text-yellow-300" />
+                    <span>Left</span>
+                  </>
+                )}
+                <span className="text-slate-400 font-mono tabular-nums ml-0.5">
+                  {telemetry.nextBuoyDist}m
+                </span>
+              </div>
             </div>
+            {telemetry.buoyStreak >= 2 && (
+              <div
+                className={`bg-amber-500/20 border border-amber-400/50 rounded-lg font-display font-bold text-amber-300 flex items-center gap-1 ${
+                  isLandscapeMobile ? 'px-2 py-1 text-[10px]' : 'px-2.5 py-1.5 text-xs'
+                }`}
+              >
+                <Flame className="w-3.5 h-3.5 text-amber-400" />
+                <span>x{telemetry.buoyStreak}</span>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1279,10 +1306,18 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
               )}
               <button
                 type="button"
-                onClick={onExit}
+                onClick={() => {
+                  if (isFreestyle && onExitFreestyle) {
+                    onExitFreestyle(telemetry.freestyleScore, telemetry.stuntsLanded);
+                  } else {
+                    onExit();
+                  }
+                }}
                 className="w-full py-2.5 px-4 rounded-lg border border-white/15 hover:bg-white/5 text-slate-200 font-medium text-sm transition-colors cursor-pointer"
               >
-                Return to Paddock
+                {isFreestyle && telemetry.freestyleScore > 0
+                  ? 'Bank Stunt Credits & Exit'
+                  : 'Return to Paddock'}
               </button>
             </div>
           </div>
@@ -1292,7 +1327,7 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
       {/* Finish Podium & Results Overlay */}
       {!isFreestyle && telemetry.phase === 'finished' && (
         <div className="absolute inset-0 z-30 bg-[#09131c]/88 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="w-full max-w-2xl bg-[#0f1e2c] border border-white/15 rounded-xl p-6 sm:p-8 space-y-6">
+          <div className="w-full max-w-2xl bg-[#0f1e2c] border border-white/15 rounded-xl p-6 sm:p-8 space-y-5 my-auto">
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/10 pb-5">
               <div>
                 <div className="text-xs font-medium text-cyan-400">
@@ -1332,6 +1367,55 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
                 )}
               </div>
             </div>
+
+            {/* Rewards & XP Progression Card */}
+            {rewardBreakdown && (
+              <div className="rounded-xl bg-gradient-to-r from-amber-500/15 via-[#09131c] to-cyan-500/15 border border-amber-400/35 p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Coins className="w-5 h-5 text-amber-400" />
+                    <span className="font-display text-xl font-bold text-amber-300 tabular-nums">
+                      +{rewardBreakdown.totalCredits.toLocaleString()} WC
+                    </span>
+                    <span className="text-xs font-mono text-cyan-300 font-semibold">
+                      +{rewardBreakdown.totalXp} XP
+                    </span>
+                    {rewardBreakdown.passMultiplier > 1 && (
+                      <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-extrabold">
+                        2× PRO PASS
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {rewardBreakdown.winStreak >= 2 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-500/20 border border-orange-400/40 text-orange-300 text-[11px] font-bold">
+                        <Flame className="w-3 h-3" />
+                        <span>{rewardBreakdown.winStreak} Win Streak</span>
+                      </span>
+                    )}
+                    {rewardBreakdown.leveledUp && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/45 text-emerald-300 text-[11px] font-bold">
+                        <Sparkles className="w-3 h-3" />
+                        <span>LEVEL UP · Lv.{rewardBreakdown.newLevel} {rewardBreakdown.rankTitle}</span>
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-300 font-mono">
+                  <span>Finish +{rewardBreakdown.baseCredits}</span>
+                  {rewardBreakdown.ccBonusCredits > 0 && <span>CC Class +{rewardBreakdown.ccBonusCredits}</span>}
+                  {rewardBreakdown.streakBonusCredits > 0 && <span className="text-orange-300">Streak +{rewardBreakdown.streakBonusCredits}</span>}
+                  {rewardBreakdown.buoyCredits > 0 && <span>Buoys +{rewardBreakdown.buoyCredits}</span>}
+                  {rewardBreakdown.stuntCredits > 0 && <span>Stunts +{rewardBreakdown.stuntCredits}</span>}
+                  {rewardBreakdown.recordBonusCredits > 0 && <span className="text-emerald-300">New PB +{rewardBreakdown.recordBonusCredits}</span>}
+                </div>
+                {rewardBreakdown.completedChallengeTitles.length > 0 && (
+                  <div className="text-xs text-emerald-300 font-semibold">
+                    Daily Challenge Ready to Claim: {rewardBreakdown.completedChallengeTitles.join(', ')}!
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Key Run Stats */}
             <div className="grid grid-cols-3 gap-4 text-sm">
@@ -1396,18 +1480,28 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
               <button
                 type="button"
                 onClick={onExit}
-                className="px-5 py-2.5 rounded-lg border border-white/15 hover:bg-white/5 text-slate-200 font-medium text-sm transition-colors cursor-pointer"
+                className="px-4 py-2.5 rounded-lg border border-white/15 hover:bg-white/5 text-slate-200 font-medium text-sm transition-colors cursor-pointer"
               >
                 Back to Paddock
               </button>
               <button
                 type="button"
                 onClick={onRematch}
-                className="px-5 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm transition-colors flex items-center gap-2 cursor-pointer"
+                className="px-4 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-semibold text-sm transition-colors flex items-center gap-2 cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4" />
                 <span>Race Again</span>
               </button>
+              {onNextCourse && (
+                <button
+                  type="button"
+                  onClick={onNextCourse}
+                  className="px-5 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm transition-colors flex items-center gap-2 cursor-pointer"
+                >
+                  <span>Next Course</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              )}
             </div>
           </div>
         </div>

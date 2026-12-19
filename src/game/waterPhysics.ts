@@ -101,6 +101,8 @@ export interface CraftPhysicsState {
   inWater: boolean;
   airTime: number;
   splashIntensity: number; // 0..1 transient impulse for VFX/audio
+  onRamp: boolean;
+  rampLaunchCooldown: number;
 
   // Stunt state
   trickActive: boolean;
@@ -166,6 +168,8 @@ export function createInitialCraftState(params: {
     inWater: true,
     airTime: 0,
     splashIntensity: 0,
+    onRamp: false,
+    rampLaunchCooldown: 0,
     trickActive: false,
     trickType: null,
     trickProgress: 0,
@@ -189,32 +193,36 @@ export function createInitialCraftState(params: {
 }
 
 /**
- * Checks if a craft is over a floating jump ramp and returns ramp surface height + slope pitch.
+ * Checks if a craft is over a floating jump ramp and returns ramp surface height, slope pitch,
+ * longitudinal progress fraction (0 = entry lip, 1 = launch crest), and approach alignment.
  */
 function sampleRampUnderCraft(
   x: number,
   z: number,
+  fwdX: number,
+  fwdZ: number,
   waterY: number,
   ramps: RampDef[]
-): { onRamp: boolean; rampY: number; rampPitch: number } {
+): { onRamp: boolean; rampY: number; rampPitch: number; frac: number; approachDot: number; rampHeight: number } {
   for (let i = 0; i < ramps.length; i++) {
     const r = ramps[i];
     const dx = x - r.x;
     const dz = z - r.z;
     const cosY = Math.cos(r.yaw);
     const sinY = Math.sin(r.yaw);
-    // Transform into ramp local space (+localZ along ramp direction)
+    // Transform into ramp local space (+localZ along ramp climb direction (sinY, cosY))
     const localX = dx * cosY - dz * sinY;
     const localZ = dx * sinY + dz * cosY;
 
-    if (Math.abs(localX) <= r.width * 0.55 && localZ >= -r.length * 0.5 && localZ <= r.length * 0.55) {
+    if (Math.abs(localX) <= r.width * 0.6 && localZ >= -r.length * 0.56 && localZ <= r.length * 0.56) {
       const frac = Math.max(0, Math.min(1, (localZ + r.length * 0.5) / r.length));
       const rampY = waterY + frac * r.height;
       const rampPitch = Math.atan2(r.height, r.length);
-      return { onRamp: true, rampY, rampPitch };
+      const approachDot = fwdX * sinY + fwdZ * cosY;
+      return { onRamp: true, rampY, rampPitch, frac, approachDot, rampHeight: r.height };
     }
   }
-  return { onRamp: false, rampY: -999, rampPitch: 0 };
+  return { onRamp: false, rampY: -999, rampPitch: 0, frac: 0, approachDot: 0, rampHeight: 0 };
 }
 
 export interface StepPhysicsResult {
@@ -222,11 +230,14 @@ export interface StepPhysicsResult {
   stuntCompleted: string | null;
   stuntPoints: number;
   boostTriggered: boolean;
+  onRamp: boolean;
+  rampLaunched: boolean;
 }
 
 /**
  * Advances one jet ski by dt seconds with 4-point hydrodynamic buoyancy,
- * planing, wave-crest jumping, tight carving keel grip, CC class scaling, and stunt tricks.
+ * planing, wave-crest jumping, smooth ramp climbing + lip launches, tight carving keel grip,
+ * CC class scaling, and stunt tricks.
  */
 export function stepCraftPhysics(
   state: CraftPhysicsState,
@@ -240,7 +251,7 @@ export function stepCraftPhysics(
   freestyleMode = false,
   deferIntegration = false
 ): StepPhysicsResult {
-  const spec = HULL_SPECS[state.craft.hullId];
+  const spec = HULL_SPECS[state.craft.hullId] ?? HULL_SPECS.viper;
   const cc = ENGINE_CLASS_PRESETS[engineClass];
   const engineFactor = (0.88 + state.craft.engineTune * 0.045) * cc.speedScale;
   const accelClassFactor = (0.88 + state.craft.engineTune * 0.045) * cc.accelScale;
@@ -258,18 +269,22 @@ export function stepCraftPhysics(
   let boostTriggered = false;
   let stuntCompleted: string | null = null;
   let stuntPoints = 0;
+  let rampLaunched = false;
   state.splashIntensity = Math.max(0, state.splashIntensity - dt * 2.8);
+  if (state.rampLaunchCooldown > 0) {
+    state.rampLaunchCooldown = Math.max(0, state.rampLaunchCooldown - dt);
+  }
 
   // In Freestyle mode, turbo gently recharges while carving so riders can chain mega jumps
-  if (freestyleMode && raceActive && state.inWater && state.speed > 12 && state.turboLevel < 3) {
-    if (Math.random() < dt * 0.45) {
+  if (freestyleMode && raceActive && state.inWater && state.speed > 10 && state.turboLevel < 4) {
+    if (Math.random() < dt * 0.55) {
       state.turboLevel = Math.min(5, state.turboLevel + 1);
     }
   }
 
-  // Trigger manual Turbo Boost if charged (at least 2 bars; works on water or immediately off a crest)
+  // Trigger manual Turbo Boost if charged (at least 2 bars in Race, 1 bar in Freestyle)
   const minBoostBars = freestyleMode ? 1 : 2;
-  if (raceActive && input.boost && state.turboLevel >= minBoostBars && state.boostTimer <= 0 && (state.inWater || state.airTime < 0.18)) {
+  if (raceActive && input.boost && state.turboLevel >= minBoostBars && state.boostTimer <= 0 && (state.inWater || state.airTime < 0.2)) {
     state.boostTimer = 2.0 + state.turboLevel * 0.26;
     state.turboLevel = Math.max(freestyleMode ? 1 : 0, state.turboLevel - (freestyleMode ? 1 : 2));
     boostTriggered = true;
@@ -293,16 +308,25 @@ export function stepCraftPhysics(
   const portWave = sampleGerstnerWater(state.x - rightX * halfBeam, state.z - rightZ * halfBeam, waveTime, track.waves);
   const stbdWave = sampleGerstnerWater(state.x + rightX * halfBeam, state.z + rightZ * halfBeam, waveTime, track.waves);
 
-  const rampCheck = sampleRampUnderCraft(state.x, state.z, centerWave.height, ramps);
-  const supportHeight = rampCheck.onRamp ? Math.max(centerWave.height, rampCheck.rampY) : centerWave.height;
-
-  const wasInWater = state.inWater;
-  const submergence = supportHeight + 0.18 - state.y;
-  const inContact = submergence > -0.18;
-
-  // Forward & lateral velocity components
+  const rampCheck = sampleRampUnderCraft(state.x, state.z, fwdX, fwdZ, centerWave.height, ramps);
   const forwardVel = state.vx * fwdX + state.vz * fwdZ;
   const lateralVel = state.vx * rightX + state.vz * rightZ;
+
+  // Climb ramp cleanly whenever moving forward along the ramp incline (works at 50cc, 150cc, 250cc & Freestyle)
+  const ridingRamp =
+    rampCheck.onRamp &&
+    state.rampLaunchCooldown <= 0 &&
+    rampCheck.approachDot > 0.08 &&
+    forwardVel > 3.5 &&
+    state.y <= rampCheck.rampY + 1.45;
+
+  const wasOnRamp = state.onRamp;
+  state.onRamp = ridingRamp;
+
+  const supportHeight = ridingRamp ? Math.max(centerWave.height, rampCheck.rampY) : centerWave.height;
+  const wasInWater = state.inWater;
+  const submergence = supportHeight + 0.18 - state.y;
+  const inContact = state.rampLaunchCooldown > 0 ? false : ridingRamp || submergence > -0.18;
 
   // Smooth visual inputs
   const effectiveThrottle = raceActive ? input.throttle : 0;
@@ -312,63 +336,40 @@ export function stepCraftPhysics(
 
   if (inContact) {
     // Landing splash check
-    if (!wasInWater && state.airTime > 0.26) {
+    if (!wasInWater && !ridingRamp && state.airTime > 0.26) {
       const impact = Math.min(1, Math.abs(state.vy) / 13.5);
       state.splashIntensity = Math.max(state.splashIntensity, 0.48 + impact * 0.52);
 
       // Evaluate trick landing!
       if (state.trickActive) {
-        if (state.trickProgress >= 0.68) {
+        if (state.trickProgress >= 0.65) {
           state.stuntsLanded += 1;
           state.turboLevel = Math.min(5, state.turboLevel + (freestyleMode ? 2 : 1));
-          const airBonus = Math.round(state.airTime * 400);
+          const airBonus = Math.round(state.airTime * 450);
           stuntPoints = (state.trickType === 'barrel' ? 1200 : 1500) + airBonus;
           stuntCompleted =
             state.trickType === 'barrel' ? 'BARREL ROLL +TURBO' : 'WAVE BACKFLIP +TURBO';
         } else {
           // Rough landing slows down slightly
-          state.vx *= 0.78;
-          state.vz *= 0.78;
+          state.vx *= 0.82;
+          state.vz *= 0.82;
         }
         state.trickActive = false;
         state.trickType = null;
         state.trickProgress = 0;
         state.trickAngle = 0;
-      } else if (state.airTime > 0.72) {
-        stuntPoints = Math.round(state.airTime * 650);
-        stuntCompleted = state.airTime > 1.25 ? 'MEGA AIR!' : 'BIG AIR';
+      } else if (state.airTime > 0.65) {
+        stuntPoints = Math.round(state.airTime * 700);
+        stuntCompleted = state.airTime > 1.2 ? 'MEGA AIR!' : 'BIG AIR!';
       }
     }
 
-    state.inWater = true;
-    state.airTime = 0;
-
-    // Buoyancy spring-damper force
-    const buoyancyStiffness = 30 * stabilityFactor;
-    const buoyancyDamping = 6.6 * stabilityFactor;
-    const verticalAccel = submergence * buoyancyStiffness - state.vy * buoyancyDamping;
-    state.vy += verticalAccel * dt;
-
-    // Crisp Ramp Launch impulse driven off the shared wave height!
-    if (rampCheck.onRamp && forwardVel > 7) {
-      const freestyleAirBoost = freestyleMode ? 1.18 : 1.0;
-      const targetRampVy = forwardVel * Math.sin(rampCheck.rampPitch) * 0.98 * cc.rampBoostScale * freestyleAirBoost;
-      if (state.vy < targetRampVy) {
-        state.vy += (targetRampVy - state.vy) * Math.min(1, dt * 16);
-      }
-    } else if (forwardVel > 15) {
-      // Natural wave-crest launch! Riding up a steep oncoming wave face imparts upward velocity
-      const waveForwardSlope = (bowWave.height - sternWave.height) / (halfLen * 2);
-      if (waveForwardSlope > 0.08) {
-        const trimLift = input.pitchTrim > 0 ? 1.42 : input.pitchTrim < 0 ? 0.62 : 1.0;
-        const crestLaunch = forwardVel * waveForwardSlope * 0.5 * trimLift * cc.rampBoostScale;
-        if (state.vy < crestLaunch) {
-          state.vy += (crestLaunch - state.vy) * Math.min(1, dt * 8.0);
-        }
-      }
+    state.inWater = !ridingRamp;
+    if (!ridingRamp) {
+      state.airTime = 0;
     }
 
-    // Jet pump thrust (works best when hull is in the water)
+    // Jet pump thrust (works on water and while climbing the ramp incline)
     const speedRatio = Math.max(0, forwardVel / maxSpeed);
     const thrustCurve = Math.max(0, 1 - speedRatio * speedRatio);
     let nextForwardVel = forwardVel;
@@ -376,32 +377,99 @@ export function stepCraftPhysics(
     if (raceActive) {
       if (effectiveThrottle > 0.02) {
         const boostMult = state.boostTimer > 0 ? 1.62 : 1.0;
-        // Tucking forward cuts through waves with slightly higher top speed
         const tuckMult = input.pitchTrim < -0.2 ? 1.05 : 1.0;
-        nextForwardVel += effectiveThrottle * accelPower * (0.3 + 0.7 * thrustCurve) * boostMult * tuckMult * dt;
+        nextForwardVel += effectiveThrottle * accelPower * (0.32 + 0.68 * thrustCurve) * boostMult * tuckMult * dt;
       }
       if (input.brake > 0.02) {
         nextForwardVel -= input.brake * 26 * dt;
       }
     }
 
-    // Hydrodynamic drag (higher when plowing through steep oncoming chop)
-    const waveChopDrag = Math.max(0, (bowWave.height - sternWave.height) * 0.32) / stabilityFactor;
-    const waterDrag = (0.32 + waveChopDrag * 0.42) * dt;
-    nextForwardVel *= Math.max(0, 1 - waterDrag);
-    nextForwardVel = Math.max(-6, Math.min(maxSpeed * 1.14, nextForwardVel));
+    if (ridingRamp) {
+      // Smooth deck tracking: lift hull cleanly up the ramp wedge without buoyancy fighting it
+      const deckY = rampCheck.rampY + 0.16;
+      if (state.y < deckY) {
+        state.y += (deckY - state.y) * Math.min(1, dt * 28);
+      }
+      // Guarantee brisk climb speed on the ramp even in 50cc so the craft never stalls halfway up
+      const minClimbSpeed = freestyleMode ? 21.5 : 17.5;
+      if (raceActive && effectiveThrottle > 0.1 && nextForwardVel < minClimbSpeed) {
+        nextForwardVel += (minClimbSpeed - nextForwardVel) * Math.min(1, dt * 7.5);
+      }
 
-    // Tight, responsive Wave Race carving steering (zero floaty lag)
+      const climbVy = Math.max(4.5, nextForwardVel * Math.sin(rampCheck.rampPitch) * 1.15);
+      state.vy = Math.max(state.vy, climbVy);
+
+      // Fire crisp Ramp Lip Launch impulse across upper 30% of ramp (works at 50cc, 150cc, 250cc & Freestyle!)
+      if (rampCheck.frac >= 0.7) {
+        const freestyleAirBoost = freestyleMode ? 1.22 : 1.06;
+        const heightScale = Math.sqrt(Math.max(2.6, rampCheck.rampHeight) / 2.9);
+        const minLaunchVy = (freestyleMode ? 12.6 : 9.6) * cc.rampBoostScale * heightScale;
+        const speedLaunchVy =
+          Math.max(nextForwardVel, 18) *
+          Math.sin(rampCheck.rampPitch) *
+          1.62 *
+          cc.rampBoostScale *
+          freestyleAirBoost;
+        const launchVy = Math.max(minLaunchVy, speedLaunchVy);
+
+        state.y = Math.max(state.y, rampCheck.rampY + 0.36);
+        state.vy = launchVy;
+        nextForwardVel = Math.min(maxSpeed * 1.18, nextForwardVel + (freestyleMode ? 3.2 : 2.2));
+        state.inWater = false;
+        state.onRamp = false;
+        state.rampLaunchCooldown = 0.36;
+        state.airTime = 0.05;
+        rampLaunched = true;
+      }
+    } else {
+      // If we just exited a ramp top on the previous tick without firing lip launch yet, guarantee a pop
+      if (wasOnRamp && forwardVel > 8 && state.rampLaunchCooldown <= 0) {
+        const minPop = (freestyleMode ? 11.8 : 9.0) * cc.rampBoostScale;
+        state.vy = Math.max(state.vy, minPop);
+        state.inWater = false;
+        state.rampLaunchCooldown = 0.32;
+        rampLaunched = true;
+      } else {
+        // Buoyancy spring-damper force on open water
+        const buoyancyStiffness = 30 * stabilityFactor;
+        const buoyancyDamping = 6.6 * stabilityFactor;
+        const verticalAccel = submergence * buoyancyStiffness - state.vy * buoyancyDamping;
+        state.vy += verticalAccel * dt;
+
+        // Natural wave-crest launch! Riding up a steep oncoming wave face imparts upward velocity
+        if (forwardVel > 14) {
+          const waveForwardSlope = (bowWave.height - sternWave.height) / (halfLen * 2);
+          if (waveForwardSlope > 0.08) {
+            const trimLift = input.pitchTrim > 0 ? 1.45 : input.pitchTrim < 0 ? 0.62 : 1.0;
+            const crestLaunch = forwardVel * waveForwardSlope * 0.56 * trimLift * cc.rampBoostScale;
+            if (state.vy < crestLaunch) {
+              state.vy += (crestLaunch - state.vy) * Math.min(1, dt * 8.5);
+            }
+          }
+        }
+      }
+    }
+
+    // Hydrodynamic drag (lighter on smooth ramp surface)
+    const waveChopDrag = ridingRamp
+      ? 0
+      : Math.max(0, (bowWave.height - sternWave.height) * 0.32) / stabilityFactor;
+    const waterDrag = (ridingRamp ? 0.08 : 0.32 + waveChopDrag * 0.42) * dt;
+    nextForwardVel *= Math.max(0, 1 - waterDrag);
+    nextForwardVel = Math.max(-6, Math.min(maxSpeed * 1.18, nextForwardVel));
+
+    // Tight, responsive Wave Race carving steering
     const speedSteerCurve = Math.min(1, Math.abs(nextForwardVel) / 5.5) * (0.68 + 0.32 * effectiveThrottle);
-    const targetYawVel = -effectiveSteer * turnAuthority * (0.48 + 0.78 * speedSteerCurve);
+    const targetYawVel = -effectiveSteer * turnAuthority * (0.48 + 0.78 * speedSteerCurve) * (ridingRamp ? 0.45 : 1.0);
     state.yawVel += (targetYawVel - state.yawVel) * Math.min(1, dt * (9.2 + spec.handling * 0.42));
     state.yaw += state.yawVel * dt;
 
-    // High-traction carving keel grip: redirects lateral drift cleanly into forward momentum (non-slippery!)
+    // High-traction carving keel grip
     const keelGrip = (7.4 + spec.handling * 0.45) * handlingFactor;
     const nextLateralVel = lateralVel * Math.exp(-keelGrip * dt);
     const carvedEnergy = Math.abs(lateralVel - nextLateralVel) * 0.22;
-    nextForwardVel = Math.min(maxSpeed * 1.14, nextForwardVel + carvedEnergy);
+    nextForwardVel = Math.min(maxSpeed * 1.18, nextForwardVel + carvedEnergy);
 
     // Reconstruct world XZ velocity from updated heading
     const nFwdX = Math.sin(state.yaw);
@@ -409,23 +477,24 @@ export function stepCraftPhysics(
     const nRightX = Math.cos(state.yaw);
     const nRightZ = -Math.sin(state.yaw);
 
-    // Controlled wave-slope push (feel the waves without sliding uncontrollably)
-    const slopePush = 2.4 / spec.mass;
+    const slopePush = ridingRamp ? 0 : 2.4 / spec.mass;
     state.vx = nFwdX * nextForwardVel + nRightX * nextLateralVel - centerWave.slopeX * slopePush * dt;
     state.vz = nFwdZ * nextForwardVel + nRightZ * nextLateralVel - centerWave.slopeZ * slopePush * dt;
 
-    // Crisp hull pitch & roll banking aligned to live wave surface
-    const wavePitch = rampCheck.onRamp
-      ? -rampCheck.rampPitch
+    // Crisp hull pitch & roll banking aligned to ramp deck or live wave surface
+    const wavePitch = ridingRamp
+      ? -rampCheck.rampPitch * 1.12
       : -Math.atan2(bowWave.height - sternWave.height, halfLen * 2);
-    const planingPitch = -Math.min(0.15, (nextForwardVel / 42) * 0.13) - input.pitchTrim * 0.085;
-    const targetPitch = wavePitch * 0.85 + planingPitch;
+    const planingPitch = ridingRamp
+      ? -0.06
+      : -Math.min(0.15, (nextForwardVel / 42) * 0.13) - input.pitchTrim * 0.085;
+    const targetPitch = ridingRamp ? wavePitch + planingPitch : wavePitch * 0.85 + planingPitch;
 
-    const waveRoll = Math.atan2(stbdWave.height - portWave.height, halfBeam * 2);
+    const waveRoll = ridingRamp ? 0 : Math.atan2(stbdWave.height - portWave.height, halfBeam * 2);
     const carveBank = -effectiveSteer * Math.min(0.5, (Math.abs(nextForwardVel) / 26) * 0.48);
     const targetRoll = waveRoll * 0.52 + carveBank;
 
-    state.pitch += (targetPitch - state.pitch) * Math.min(1, dt * 9.5 * stabilityFactor);
+    state.pitch += (targetPitch - state.pitch) * Math.min(1, dt * (ridingRamp ? 16 : 9.5 * stabilityFactor));
     state.roll += (targetRoll - state.roll) * Math.min(1, dt * 10.5 * stabilityFactor);
     state.riderLean += (-effectiveSteer * 0.56 - state.riderLean) * Math.min(1, dt * 10);
   } else {
@@ -481,6 +550,8 @@ export function stepCraftPhysics(
     stuntCompleted,
     stuntPoints,
     boostTriggered,
+    onRamp: ridingRamp,
+    rampLaunched,
   };
 }
 

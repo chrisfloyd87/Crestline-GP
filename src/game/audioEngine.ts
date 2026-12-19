@@ -246,12 +246,14 @@ export class RaceAudioEngine {
     src.start(now);
   }
 
-  public playBuoyPass(turboLevel: number): void {
+  public playBuoyPass(turboLevel: number, buoyStreak = 1): void {
     if (!this.ctx || !this.sfxGain || this.muted) return;
     const now = this.ctx.currentTime;
-    // Ascending pentatonic chime based on Wave Race turbo level (1..5)
+    // Ascending pentatonic chime scaled by turbo level + consecutive buoy combo streak!
     const freqs = [523.25, 587.33, 659.25, 783.99, 1046.5];
-    const f = freqs[Math.max(0, Math.min(freqs.length - 1, turboLevel - 1))];
+    const base = freqs[Math.max(0, Math.min(freqs.length - 1, turboLevel - 1))];
+    const streakRatio = Math.min(1.38, 1 + Math.max(0, buoyStreak - 1) * 0.045);
+    const f = base * streakRatio;
 
     const osc = this.ctx.createOscillator();
     osc.type = 'triangle';
@@ -260,12 +262,30 @@ export class RaceAudioEngine {
 
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime(0.26, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
 
     osc.connect(gain);
     gain.connect(this.sfxGain);
     osc.start(now);
-    osc.stop(now + 0.27);
+    osc.stop(now + 0.29);
+  }
+
+  public playRampLaunch(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(240, now);
+    osc.frequency.exponentialRampToValueAtTime(860, now + 0.26);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.24, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.31);
   }
 
   public playBuoyMiss(): void {

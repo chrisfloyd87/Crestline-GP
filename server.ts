@@ -344,6 +344,89 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, announcement: activeAnnouncement });
   });
 
+  // Authoritative Pro Shop Catalog & Checkout Endpoints (Stripe-ready with sandbox fallback)
+  const STORE_SKUS: Record<string, { name: string; priceUsdCents: number; creditsGrant?: number }> = {
+    'pack-all-access': { name: 'Wave Run GP All-Access Pro Pass', priceUsdCents: 999, creditsGrant: 2500 },
+    'circuit-world-tour': { name: 'Circuit 2 · World Tour Pass', priceUsdCents: 399 },
+    'circuit-horizon-frontiers': { name: 'Circuit 3 · Horizon Frontiers Pass', priceUsdCents: 499 },
+    'hull-phantom': { name: 'Phantom Hydro R Prototype', priceUsdCents: 249 },
+    'pack-neon-liveries': { name: 'Pro Neon Livery & Paint Pack', priceUsdCents: 199 },
+    'credits-pouch': { name: '1,200 Wave Credits Pouch', priceUsdCents: 199, creditsGrant: 1200 },
+    'credits-chest': { name: '3,500 Wave Credits Chest', priceUsdCents: 499, creditsGrant: 3500 },
+  };
+
+  app.get('/api/store/catalog', (_req, res) => {
+    res.json({
+      ok: true,
+      stripeEnabled: Boolean(process.env.STRIPE_SECRET_KEY),
+      items: Object.entries(STORE_SKUS).map(([id, sku]) => ({
+        id,
+        name: sku.name,
+        priceUsd: sku.priceUsdCents / 100,
+        creditsGrant: sku.creditsGrant ?? 0,
+      })),
+    });
+  });
+
+  app.post('/api/store/checkout', async (req, res) => {
+    const itemId = String((req.body as { itemId?: unknown } | undefined)?.itemId ?? '');
+    const sku = STORE_SKUS[itemId];
+    if (!sku) {
+      res.status(400).json({ ok: false, error: 'Unknown store item.' });
+      return;
+    }
+
+    const stripeKey = process.env.STRIPE_SECRET_KEY?.trim();
+    if (stripeKey) {
+      try {
+        const origin = req.headers.origin || `http://${req.headers.host}`;
+        const form = new URLSearchParams();
+        form.append('mode', 'payment');
+        form.append('success_url', `${origin}/?checkout_success=${encodeURIComponent(itemId)}`);
+        form.append('cancel_url', `${origin}/?checkout_cancel=1`);
+        form.append('line_items[0][quantity]', '1');
+        form.append('line_items[0][price_data][currency]', 'usd');
+        form.append('line_items[0][price_data][unit_amount]', String(sku.priceUsdCents));
+        form.append('line_items[0][price_data][product_data][name]', sku.name);
+
+        const stripeRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${stripeKey}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: form.toString(),
+        });
+        const session = (await stripeRes.json()) as { id?: string; url?: string; error?: { message?: string } };
+        if (!stripeRes.ok || !session.url) {
+          res.status(502).json({ ok: false, error: session.error?.message ?? 'Stripe Checkout session failed.' });
+          return;
+        }
+        res.json({
+          ok: true,
+          mode: 'stripe',
+          itemId,
+          receiptId: session.id,
+          checkoutUrl: session.url,
+          message: 'Redirecting to Stripe Checkout...',
+        });
+        return;
+      } catch {
+        res.status(502).json({ ok: false, error: 'Unable to reach Stripe Checkout API.' });
+        return;
+      }
+    }
+
+    // Development / Sandbox Checkout Mode when STRIPE_SECRET_KEY is not configured
+    res.json({
+      ok: true,
+      mode: 'sandbox',
+      itemId,
+      receiptId: makeId('rcpt'),
+      message: `${sku.name} unlocked (Test Checkout Mode — connect STRIPE_SECRET_KEY for live billing).`,
+    });
+  });
+
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));

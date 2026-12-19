@@ -107,16 +107,17 @@ export class RapierWaterWorld {
       this.buoyBodies.push({ body, x: b.x, z: b.z, yaw: 0, pitch: 0, baseYOffset: 0.45 });
     }
 
-    // 3. Kinematic ramp surface colliders floating on live waves
+    // 3. Kinematic ramp volume sensors floating on live waves
+    //    (Non-blocking sensors so craft hulls never hit a blunt vertical wall at ramp entry;
+    //    smooth wedge climb + lip launch are driven directly off the shared Gerstner wave height.)
     for (const r of trackGeom.ramps) {
       const slopePitch = Math.atan2(r.height, r.length);
       const rbDesc = rapier.RigidBodyDesc.kinematicPositionBased()
         .setTranslation(r.x, r.height * 0.45, r.z)
         .setRotation(yawPitchToQuat(r.yaw, -slopePitch));
       const body = this.world.createRigidBody(rbDesc);
-      const colDesc = rapier.ColliderDesc.cuboid(r.width * 0.48, 0.25, r.length * 0.48)
-        .setFriction(0.05)
-        .setRestitution(0.05);
+      const colDesc = rapier.ColliderDesc.cuboid(r.width * 0.52, 0.35, r.length * 0.5)
+        .setSensor(true);
       this.world.createCollider(colDesc, body);
       this.rampBodies.push({
         body,
@@ -274,12 +275,15 @@ export class RapierWaterWorld {
       preVelocities.push({ vx: st.vx, vy: st.vy, vz: st.vz });
 
       if (entry) {
+        if (res.onRamp || res.rampLaunched) {
+          entry.body.setTranslation({ x: st.x, y: st.y, z: st.z }, true);
+        }
         entry.body.setLinvel({ x: st.vx, y: st.vy, z: st.vz }, true);
         entry.body.setRotation(yawPitchToQuat(st.yaw, 0), true);
       }
     }
 
-    // 3. Step Rapier3D physics world (resolves hull-hull bumps, buoy hits, ramp & barrier contacts)
+    // 3. Step Rapier3D physics world (resolves hull-hull bumps, buoy hits & barrier contacts)
     this.world.timestep = dt;
     this.world.step();
 
@@ -287,13 +291,14 @@ export class RapierWaterWorld {
     let localBumpImpact = 0;
     for (let i = 0; i < crafts.length; i++) {
       const st = crafts[i];
+      const res = results[i];
       const entry = this.craftBodies.get(st.id);
       if (!entry) continue;
       const pos = entry.body.translation();
       const vel = entry.body.linvel();
 
       // Detect collision impulse delta on local player for splash/rumble feedback
-      if (st.isLocal) {
+      if (st.isLocal && !res.onRamp && !res.rampLaunched) {
         const dvx = vel.x - preVelocities[i].vx;
         const dvz = vel.z - preVelocities[i].vz;
         const deltaSpd = Math.hypot(dvx, dvz);
@@ -303,19 +308,21 @@ export class RapierWaterWorld {
       }
 
       st.x = pos.x;
-      st.y = pos.y;
+      st.y = res.onRamp || res.rampLaunched ? Math.max(pos.y, st.y) : pos.y;
       st.z = pos.z;
       st.vx = vel.x;
-      st.vy = vel.y;
+      st.vy = res.rampLaunched ? Math.max(vel.y, preVelocities[i].vy) : vel.y;
       st.vz = vel.z;
 
       // Safety floor so a heavy collision never pushes hull deep under water
-      const w = sampleGerstnerWater(st.x, st.z, waveTime, track.waves);
-      if (st.y < w.height - 0.52) {
-        st.y = w.height - 0.52;
-        if (st.vy < 0) st.vy *= 0.2;
-        entry.body.setTranslation({ x: st.x, y: st.y, z: st.z }, true);
-        entry.body.setLinvel({ x: st.vx, y: st.vy, z: st.vz }, true);
+      if (!res.onRamp && !res.rampLaunched) {
+        const w = sampleGerstnerWater(st.x, st.z, waveTime, track.waves);
+        if (st.y < w.height - 0.52) {
+          st.y = w.height - 0.52;
+          if (st.vy < 0) st.vy *= 0.2;
+          entry.body.setTranslation({ x: st.x, y: st.y, z: st.z }, true);
+          entry.body.setLinvel({ x: st.vx, y: st.vy, z: st.vz }, true);
+        }
       }
       st.speed = Math.hypot(st.vx, st.vz);
     }

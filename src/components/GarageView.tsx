@@ -1,6 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, Lock, RefreshCw, RotateCcw, Shield } from 'lucide-react';
+import { AlertTriangle, Check, Lock, RefreshCw, RotateCcw, Shield, ShoppingBag } from 'lucide-react';
 import { WatercraftShowroom } from '../game/showroomScene';
+import {
+  isHullUnlocked,
+  isLiveryPackUnlocked,
+  PRO_LIVERY_DECALS,
+  PRO_LIVERY_PRIMARY_SWATCHES,
+} from '../services/progression';
 import {
   ADMIN_TUNING_BUDGET,
   DEFAULT_CRAFT,
@@ -8,6 +14,7 @@ import {
   TUNING_BUDGET,
   type DecalStyle,
   type HullId,
+  type StoreItemId,
   type WatercraftConfig,
 } from '../types';
 
@@ -16,10 +23,12 @@ interface GarageViewProps {
   racerName: string;
   signedIn: boolean;
   isAdmin?: boolean;
+  ownedItems?: StoreItemId[];
+  onOpenShop?: () => void;
   onSave: (racerName: string, craft: WatercraftConfig) => Promise<void>;
 }
 
-const PRIMARY_SWATCHES = ['#0ea5e9', '#ef4444', '#10b981', '#f97316', '#facc15', '#e2e8f0', '#1e293b', '#6366f1'];
+const BASE_PRIMARY_SWATCHES = ['#0ea5e9', '#ef4444', '#10b981', '#f97316', '#e2e8f0', '#1e293b'];
 const ACCENT_SWATCHES = ['#f59e0b', '#06b6d4', '#f43f5e', '#84cc16', '#ffffff', '#0f172a', '#fb923c', '#38bdf8'];
 const TRIM_SWATCHES = ['#f8fafc', '#0f172a', '#cbd5e1', '#fef08a', '#bae6fd'];
 const DECALS: { id: DecalStyle; label: string }[] = [
@@ -34,6 +43,8 @@ export const GarageView: React.FC<GarageViewProps> = ({
   racerName,
   signedIn,
   isAdmin = false,
+  ownedItems = [],
+  onOpenShop,
   onSave,
 }) => {
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -45,6 +56,8 @@ export const GarageView: React.FC<GarageViewProps> = ({
   const [savedToast, setSavedToast] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [retryKey, setRetryKey] = useState(0);
+
+  const liveryUnlocked = isLiveryPackUnlocked(ownedItems, isAdmin);
 
   // Sync when profile loads from Firebase
   useEffect(() => {
@@ -245,41 +258,69 @@ export const GarageView: React.FC<GarageViewProps> = ({
 
           {/* Hull Class Picker */}
           <div className="space-y-2">
-            <div className="text-xs font-medium text-slate-400">Hull Class</div>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-slate-400">Hull Class</span>
+              {onOpenShop && (
+                <button
+                  type="button"
+                  onClick={onOpenShop}
+                  className="text-[11px] font-semibold text-amber-300 hover:text-amber-200 flex items-center gap-1 cursor-pointer"
+                >
+                  <ShoppingBag className="w-3 h-3" />
+                  <span>Pro Shop</span>
+                </button>
+              )}
+            </div>
             <div className="grid grid-cols-2 gap-2">
               {(Object.keys(HULL_SPECS) as HullId[]).map((hId) => {
                 const h = HULL_SPECS[hId];
-                const locked = Boolean(h.adminOrProUnlock && !isAdmin);
+                const unlocked = isHullUnlocked(hId, ownedItems, isAdmin);
+                const isShopLocked = hId === 'phantom' && !unlocked;
+                const isAdminLocked = hId === 'apex' && !unlocked;
                 const active = draftCraft.hullId === hId;
                 return (
                   <button
                     key={hId}
                     type="button"
-                    disabled={locked}
-                    title={locked ? 'Admin Prototype Hull — verified admin account required' : h.description}
+                    disabled={isAdminLocked}
+                    title={
+                      isAdminLocked
+                        ? 'Admin Prototype Hull — verified admin account required'
+                        : isShopLocked
+                          ? 'Unlock Phantom Hydro R in the Pro Shop (1,200 WC or $2.49)'
+                          : h.description
+                    }
                     onClick={() => {
-                      if (!locked) {
+                      if (isShopLocked) {
+                        onOpenShop?.();
+                      } else if (unlocked) {
                         setDraftCraft((prev) => ({ ...prev, hullId: hId }));
                       }
                     }}
                     className={`p-3 rounded-lg text-left border transition-colors ${
-                      locked
+                      isAdminLocked
                         ? 'bg-[#09131c]/60 border-white/5 text-slate-500 cursor-not-allowed opacity-70'
-                        : active
-                          ? 'bg-cyan-500/15 border-cyan-400 text-white cursor-pointer'
-                          : 'bg-[#09131c] border-white/10 text-slate-300 hover:border-white/25 cursor-pointer'
+                        : isShopLocked
+                          ? 'bg-[#09131c]/80 border-amber-400/30 text-slate-300 hover:border-amber-400/70 cursor-pointer'
+                          : active
+                            ? 'bg-cyan-500/15 border-cyan-400 text-white cursor-pointer'
+                            : 'bg-[#09131c] border-white/10 text-slate-300 hover:border-white/25 cursor-pointer'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1.5">
                       <span className="font-display text-sm font-bold">{h.name}</span>
-                      {locked ? (
-                        <Lock className="w-3.5 h-3.5 text-amber-400/70 shrink-0" />
+                      {!unlocked ? (
+                        <Lock className="w-3.5 h-3.5 text-amber-400/80 shrink-0" />
                       ) : h.adminOrProUnlock ? (
                         <Shield className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                       ) : null}
                     </div>
                     <div className="text-[11px] text-slate-400 mt-0.5">
-                      {locked ? 'Admin Prototype' : h.archetype}
+                      {isAdminLocked
+                        ? 'Admin Prototype'
+                        : isShopLocked
+                          ? 'Unlock · 1,200 WC / $2.49'
+                          : h.archetype}
                     </div>
                   </button>
                 );
@@ -292,9 +333,20 @@ export const GarageView: React.FC<GarageViewProps> = ({
           <div className="space-y-4 border-t border-white/10 pt-4">
             <div className="grid grid-cols-1 gap-3">
               <div>
-                <div className="text-xs font-medium text-slate-400 mb-2">Primary Hull Paint</div>
+                <div className="flex items-center justify-between text-xs font-medium text-slate-400 mb-2">
+                  <span>Primary Hull Paint</span>
+                  {!liveryUnlocked && onOpenShop && (
+                    <button
+                      type="button"
+                      onClick={onOpenShop}
+                      className="text-[11px] text-amber-300 hover:text-amber-200 cursor-pointer"
+                    >
+                      Pro Neon Pack · 800 WC
+                    </button>
+                  )}
+                </div>
                 <div className="flex flex-wrap gap-2">
-                  {PRIMARY_SWATCHES.map((hex) => (
+                  {BASE_PRIMARY_SWATCHES.map((hex) => (
                     <button
                       key={hex}
                       type="button"
@@ -305,6 +357,31 @@ export const GarageView: React.FC<GarageViewProps> = ({
                       }`}
                       style={{ backgroundColor: hex }}
                     />
+                  ))}
+                  {PRO_LIVERY_PRIMARY_SWATCHES.map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      aria-label={liveryUnlocked ? `Pro Neon color ${hex}` : `Locked Pro Neon color ${hex}`}
+                      title={liveryUnlocked ? 'Pro Neon Finish' : 'Unlock in Pro Neon Livery Pack (800 WC / $1.99)'}
+                      onClick={() => {
+                        if (liveryUnlocked) {
+                          setDraftCraft((prev) => ({ ...prev, primaryColor: hex }));
+                        } else {
+                          onOpenShop?.();
+                        }
+                      }}
+                      className={`relative w-7 h-7 rounded-md border-2 transition-transform flex items-center justify-center cursor-pointer ${
+                        draftCraft.primaryColor === hex
+                          ? 'border-white scale-110'
+                          : liveryUnlocked
+                            ? 'border-amber-300/60'
+                            : 'border-amber-400/40 opacity-65'
+                      }`}
+                      style={{ backgroundColor: hex }}
+                    >
+                      {!liveryUnlocked && <Lock className="w-3 h-3 text-slate-950 drop-shadow" />}
+                    </button>
                   ))}
                 </div>
               </div>
@@ -349,20 +426,33 @@ export const GarageView: React.FC<GarageViewProps> = ({
             <div>
               <div className="text-xs font-medium text-slate-400 mb-2">Livery Decal</div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-[#09131c] p-1 rounded-lg border border-white/10">
-                {DECALS.map((d) => (
-                  <button
-                    key={d.id}
-                    type="button"
-                    onClick={() => setDraftCraft((prev) => ({ ...prev, decalStyle: d.id }))}
-                    className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                      draftCraft.decalStyle === d.id
-                        ? 'bg-slate-800 text-white'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {d.label}
-                  </button>
-                ))}
+                {DECALS.map((d) => {
+                  const isProDecal = (PRO_LIVERY_DECALS as readonly string[]).includes(d.id);
+                  const locked = isProDecal && !liveryUnlocked;
+                  return (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => {
+                        if (locked) {
+                          onOpenShop?.();
+                        } else {
+                          setDraftCraft((prev) => ({ ...prev, decalStyle: d.id }));
+                        }
+                      }}
+                      className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap flex items-center justify-center gap-1 cursor-pointer ${
+                        draftCraft.decalStyle === d.id
+                          ? 'bg-slate-800 text-white'
+                          : locked
+                            ? 'text-amber-300/70 hover:text-amber-200'
+                            : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {locked && <Lock className="w-3 h-3 shrink-0" />}
+                      <span>{d.label}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>

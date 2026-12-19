@@ -910,8 +910,8 @@ export function buildFreestyleTrackData(): BuiltTrackGeometry {
   // 10 varied jump ramps arranged for easy back-to-back trick lines
   const ramps: RampDef[] = [
     // Twin straight-ahead launch kickers right in front of spawn
-    { x: 0, z: -48, yaw: Math.PI, width: 12, length: 15, height: 3.6 },
-    { x: 0, z: -108, yaw: Math.PI, width: 14, length: 18, height: 4.5 },
+    { x: 0, z: -28, yaw: Math.PI, width: 13, length: 15, height: 3.6 },
+    { x: 0, z: -92, yaw: Math.PI, width: 14, length: 18, height: 4.5 },
     // Outer ring mega ramps facing inward & tangential
     { x: 68, z: -55, yaw: -Math.PI * 0.72, width: 11, length: 16, height: 3.8 },
     { x: -68, z: -55, yaw: Math.PI * 0.72, width: 11, length: 16, height: 3.8 },

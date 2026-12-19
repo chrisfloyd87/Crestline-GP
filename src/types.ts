@@ -70,12 +70,12 @@ export const ENGINE_CLASS_PRESETS: Record<EngineClassId, EngineClassConfig> = {
     id: '50cc',
     label: '50cc',
     subtitle: 'Coastal',
-    tagline: 'Smooth pace · Nimble carving',
-    speedScale: 0.78,
-    accelScale: 0.86,
+    tagline: 'Smooth pace · Easy ramp air',
+    speedScale: 0.84,
+    accelScale: 0.92,
     handlingScale: 1.12,
-    botPaceScale: 0.82,
-    rampBoostScale: 0.9,
+    botPaceScale: 0.84,
+    rampBoostScale: 1.04,
   },
   '150cc': {
     id: '150cc',
@@ -86,7 +86,7 @@ export const ENGINE_CLASS_PRESETS: Record<EngineClassId, EngineClassConfig> = {
     accelScale: 1.0,
     handlingScale: 1.0,
     botPaceScale: 1.0,
-    rampBoostScale: 1.0,
+    rampBoostScale: 1.1,
   },
   '250cc': {
     id: '250cc',
@@ -97,7 +97,7 @@ export const ENGINE_CLASS_PRESETS: Record<EngineClassId, EngineClassConfig> = {
     accelScale: 1.2,
     handlingScale: 0.95,
     botPaceScale: 1.15,
-    rampBoostScale: 1.18,
+    rampBoostScale: 1.24,
   },
 };
 
@@ -107,7 +107,75 @@ export type DecalStyle = 'stripe' | 'chevron' | 'wave' | 'carbon';
 
 export type RaceMode = 'race' | 'time_trial' | 'multiplayer' | 'tournament' | 'freestyle';
 
-export type ActiveTab = 'tracks' | 'freestyle' | 'multiplayer' | 'tournaments' | 'garage' | 'records';
+export type ActiveTab = 'tracks' | 'freestyle' | 'shop' | 'multiplayer' | 'tournaments' | 'garage' | 'records';
+
+export type StoreItemId =
+  | 'circuit-world-tour'
+  | 'circuit-horizon-frontiers'
+  | 'hull-phantom'
+  | 'pack-neon-liveries'
+  | 'pack-all-access'
+  | 'credits-pouch'
+  | 'credits-chest';
+
+export interface StoreCatalogItem {
+  id: StoreItemId;
+  name: string;
+  tagline: string;
+  description: string;
+  category: 'circuit' | 'watercraft' | 'cosmetic' | 'bundle' | 'credits';
+  priceUsd: number;
+  priceCredits: number | null; // null = USD only (bundles / credit packs)
+  creditsGrant?: number;
+  badge?: string;
+  unlocksCircuit?: CircuitId;
+  unlocksHull?: HullId;
+  includesItems?: StoreItemId[];
+}
+
+export interface DailyChallenge {
+  id: string;
+  title: string;
+  description: string;
+  metric: 'buoys' | 'stunts' | 'wins' | 'races' | 'freestyle_score';
+  target: number;
+  progress: number;
+  rewardCredits: number;
+  rewardXp: number;
+  claimed: boolean;
+}
+
+export interface PlayerProgression {
+  credits: number;
+  xp: number;
+  level: number;
+  winStreak: number;
+  bestWinStreak: number;
+  totalRaces: number;
+  totalWins: number;
+  totalStunts: number;
+  totalBuoys: number;
+  ownedItems: StoreItemId[];
+  dailyDateKey: string;
+  dailyChallenges: DailyChallenge[];
+}
+
+export interface RaceRewardBreakdown {
+  baseCredits: number;
+  ccBonusCredits: number;
+  streakBonusCredits: number;
+  buoyCredits: number;
+  stuntCredits: number;
+  recordBonusCredits: number;
+  passMultiplier: number;
+  totalCredits: number;
+  totalXp: number;
+  leveledUp: boolean;
+  newLevel: number;
+  rankTitle: string;
+  winStreak: number;
+  completedChallengeTitles: string[];
+}
 
 export type ControlScheme = 'standard' | 'left-handed' | 'gamepad';
 export type GraphicsQuality = 'low' | 'medium' | 'high';
@@ -267,6 +335,7 @@ export interface RaceTelemetry {
   stuntsLanded: number;
   freestyleScore: number;
   freestyleCombo: number;
+  buoyStreak: number;
   stuntBanner: string | null;
   buoyBanner: { text: string; kind: 'hit' | 'miss' | 'lap' } | null;
   nextBuoySide: 'left' | 'right' | null;
