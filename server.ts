@@ -9,7 +9,10 @@ import { WebSocketServer, WebSocket } from 'ws';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const ADMIN_EMAIL = 'drchrisfloyd13@gmail.com';
+const ADMIN_EMAILS = new Set([
+  'drchrisfloyd13@gmail.com',
+  'nolanitis@gmail.com',
+]);
 const ADMIN_UNLOCKS = [
   'all_circuits',
   'all_watercraft',
@@ -66,7 +69,7 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedAuthUser 
       uid: u.localId,
       email: emailLower,
       emailVerified,
-      isAdmin: emailVerified && emailLower === ADMIN_EMAIL,
+      isAdmin: emailVerified && ADMIN_EMAILS.has(emailLower),
     };
     tokenCache.set(hash, { user: verified, expiresAt: Date.now() + 60_000 });
     return verified;
@@ -302,11 +305,12 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Protected Server-Side Admin Endpoints (strictly enforced for drchrisfloyd13@gmail.com)
-  app.get('/api/admin/status', requireAdmin, (_req, res) => {
+  // Protected Server-Side Admin Endpoints (strictly enforced for verified administrator accounts)
+  app.get('/api/admin/status', requireAdmin, (req, res) => {
+    const adminUser = (req as Request & { adminUser?: VerifiedAuthUser }).adminUser;
     res.json({
       ok: true,
-      adminEmail: ADMIN_EMAIL,
+      adminEmail: adminUser?.email ?? 'drchrisfloyd13@gmail.com',
       activeRooms: Array.from(rooms.values()).map(serializeRoom),
       connectedPlayers: allSockets.size,
       announcement: activeAnnouncement,

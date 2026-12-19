@@ -9,9 +9,9 @@ rules_version = '2';
 //     tournaments, and tournament entries (where isPublic == true).
 //   - Verified Racer (isVerified()): Owner-scoped create/update on
 //     own profile, records, hosted tournaments, and tournament entries.
-//   - Admin (isAdmin()): Verified bootstrap administrator
-//     (request.auth.token.email == 'drchrisfloyd13@gmail.com') with
-//     moderation permissions to read/update profiles, delete records,
+//   - Admin (isAdmin()): Verified bootstrap administrators
+//     (request.auth.token.email in ['drchrisfloyd13@gmail.com', 'nolanitis@gmail.com'])
+//     with moderation permissions to read/update profiles, delete records,
 //     and read/manage/delete tournaments and their entries.
 //
 // Collection: /profiles/{uid}
@@ -89,7 +89,7 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerified() && request.auth.token.email == 'drchrisfloyd13@gmail.com';
+      return isVerified() && request.auth.token.email in ['drchrisfloyd13@gmail.com', 'nolanitis@gmail.com'];
     }
 
     function incoming() {

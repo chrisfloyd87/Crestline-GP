@@ -293,6 +293,7 @@ export interface RaceTelemetry {
   wrongWay: boolean;
   cameraMode: 'chase' | 'action' | 'cockpit';
   muted: boolean;
+  musicMuted?: boolean;
   gamepadConnected: boolean;
   gamepadName: string | null;
   rapierActive: boolean;
