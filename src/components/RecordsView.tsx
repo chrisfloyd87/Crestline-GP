@@ -57,7 +57,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
         <div>
           <h1 className="font-display text-3xl font-bold text-white">Top Times & Personal Records</h1>
           <p className="text-sm text-slate-400 mt-1">
-            Official circuit timing boards across all 8 courses alongside your personal bests and fastest laps.
+            Official circuit timing boards across all {TRACKS.length} courses alongside your personal bests and fastest laps.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0f1e2c] rounded-lg border border-white/10">
@@ -68,9 +68,9 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
               circuitFilter === 'all' ? 'bg-cyan-500 text-slate-950' : 'text-slate-400 hover:text-white'
             }`}
           >
-            All 8 Courses
+            All {TRACKS.length} Courses
           </button>
-          {CIRCUITS.map((c) => (
+          {CIRCUITS.map((c, idx) => (
             <button
               key={c.id}
               type="button"
@@ -83,7 +83,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                 circuitFilter === c.id ? 'bg-cyan-500 text-slate-950' : 'text-slate-400 hover:text-white'
               }`}
             >
-              {c.id === 'pacific-cup' ? 'Circuit 1' : 'Circuit 2'}
+              Circuit {idx + 1}
             </button>
           ))}
         </div>
@@ -96,6 +96,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
           {personalByTrack.map(({ track, bestRace, bestTT, trackBest }) => (
             <div
               key={track.id}
+              data-testid={`record-card-${track.id}`}
               className="bg-[#0f1e2c] border border-white/10 rounded-xl p-5 flex flex-col justify-between gap-4"
             >
               <div>
@@ -131,13 +132,19 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                 </div>
                 <div className="flex items-center justify-between pt-1.5 border-t border-white/5">
                   <span className="text-slate-400">Global #1</span>
-                  <span className={`font-mono font-semibold tabular-nums ${trackBest ? 'text-amber-400' : 'text-slate-400'}`}>
+                  <span
+                    data-testid={`record-global-${track.id}`}
+                    className={`font-mono font-semibold tabular-nums ${trackBest ? 'text-amber-400' : 'text-slate-400'}`}
+                  >
                     {trackBest ? formatRaceTime(trackBest.totalTimeMs) : '--:--.---'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-slate-500">Par Target</span>
-                  <span className="font-mono text-slate-400 tabular-nums">
+                  <span
+                    data-testid={`record-par-${track.id}`}
+                    className="font-mono text-slate-400 tabular-nums"
+                  >
                     {formatRaceTime(track.parTimeMs)}
                   </span>
                 </div>

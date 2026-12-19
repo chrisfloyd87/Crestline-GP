@@ -1,26 +1,40 @@
 import {
   DEFAULT_CRAFT,
+  DEFAULT_PLAYER_OPTIONS,
+  type EngineClassId,
   type GhostSample,
+  type PlayerOptions,
   type RaceDifficulty,
   type TrackId,
   type TrackRecord,
   type WatercraftConfig,
 } from '../types';
 
-const CRAFT_KEY = 'crestline_craft_v1';
-const NAME_KEY = 'crestline_name_v1';
-const DIFFICULTY_KEY = 'crestline_difficulty_v1';
-const RECORDS_KEY = 'crestline_local_records_v1';
-const GHOST_PREFIX = 'crestline_ghost_v1_';
+const CRAFT_KEY = 'waverun_craft_v1';
+const LEGACY_CRAFT_KEY = 'crestline_craft_v1';
+const NAME_KEY = 'waverun_name_v1';
+const LEGACY_NAME_KEY = 'crestline_name_v1';
+const DIFFICULTY_KEY = 'waverun_difficulty_v1';
+const LEGACY_DIFFICULTY_KEY = 'crestline_difficulty_v1';
+const ENGINE_CLASS_KEY = 'waverun_engine_class_v1';
+const OPTIONS_KEY = 'waverun_options_v1';
+const RECORDS_KEY = 'waverun_local_records_v1';
+const LEGACY_RECORDS_KEY = 'crestline_local_records_v1';
+const GHOST_PREFIX = 'waverun_ghost_v1_';
+const LEGACY_GHOST_PREFIX = 'crestline_ghost_v1_';
+
+function readWithFallback(key: string, legacyKey: string): string | null {
+  try {
+    return localStorage.getItem(key) ?? localStorage.getItem(legacyKey);
+  } catch {
+    return null;
+  }
+}
 
 export function loadLocalDifficulty(): RaceDifficulty {
-  try {
-    const raw = localStorage.getItem(DIFFICULTY_KEY);
-    if (raw === 'rookie' || raw === 'pro' || raw === 'champion') return raw;
-    return 'pro';
-  } catch {
-    return 'pro';
-  }
+  const raw = readWithFallback(DIFFICULTY_KEY, LEGACY_DIFFICULTY_KEY);
+  if (raw === 'rookie' || raw === 'pro' || raw === 'champion') return raw;
+  return 'pro';
 }
 
 export function saveLocalDifficulty(diff: RaceDifficulty): void {
@@ -31,9 +45,60 @@ export function saveLocalDifficulty(diff: RaceDifficulty): void {
   }
 }
 
+export function loadLocalEngineClass(): EngineClassId {
+  try {
+    const raw = localStorage.getItem(ENGINE_CLASS_KEY);
+    if (raw === '50cc' || raw === '150cc' || raw === '250cc') return raw;
+    return '150cc';
+  } catch {
+    return '150cc';
+  }
+}
+
+export function saveLocalEngineClass(engineClass: EngineClassId): void {
+  try {
+    localStorage.setItem(ENGINE_CLASS_KEY, engineClass);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadPlayerOptions(): PlayerOptions {
+  try {
+    const raw = localStorage.getItem(OPTIONS_KEY);
+    if (!raw) return DEFAULT_PLAYER_OPTIONS;
+    const parsed = JSON.parse(raw) as Partial<PlayerOptions>;
+    return {
+      ...DEFAULT_PLAYER_OPTIONS,
+      ...parsed,
+      steeringSensitivity: Math.max(
+        0.5,
+        Math.min(1.8, Number(parsed.steeringSensitivity ?? DEFAULT_PLAYER_OPTIONS.steeringSensitivity))
+      ),
+      hudScale: [0.85, 1.0, 1.15].includes(Number(parsed.hudScale))
+        ? Number(parsed.hudScale)
+        : DEFAULT_PLAYER_OPTIONS.hudScale,
+      hudOpacity: Math.max(0.5, Math.min(1.0, Number(parsed.hudOpacity ?? DEFAULT_PLAYER_OPTIONS.hudOpacity))),
+      masterVolume: Math.max(0, Math.min(1, Number(parsed.masterVolume ?? DEFAULT_PLAYER_OPTIONS.masterVolume))),
+      sfxVolume: Math.max(0, Math.min(1, Number(parsed.sfxVolume ?? DEFAULT_PLAYER_OPTIONS.sfxVolume))),
+      musicVolume: Math.max(0, Math.min(1, Number(parsed.musicVolume ?? DEFAULT_PLAYER_OPTIONS.musicVolume))),
+    };
+  } catch {
+    return DEFAULT_PLAYER_OPTIONS;
+  }
+}
+
+export function savePlayerOptions(options: PlayerOptions): void {
+  try {
+    localStorage.setItem(OPTIONS_KEY, JSON.stringify(options));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function loadLocalCraft(): WatercraftConfig {
   try {
-    const raw = localStorage.getItem(CRAFT_KEY);
+    const raw = readWithFallback(CRAFT_KEY, LEGACY_CRAFT_KEY);
     if (!raw) return DEFAULT_CRAFT;
     return { ...DEFAULT_CRAFT, ...(JSON.parse(raw) as Partial<WatercraftConfig>) };
   } catch {
@@ -50,11 +115,7 @@ export function saveLocalCraft(craft: WatercraftConfig): void {
 }
 
 export function loadLocalRacerName(): string {
-  try {
-    return localStorage.getItem(NAME_KEY) || 'Wave Rider';
-  } catch {
-    return 'Wave Rider';
-  }
+  return readWithFallback(NAME_KEY, LEGACY_NAME_KEY) || 'Wave Rider';
 }
 
 export function saveLocalRacerName(name: string): void {
@@ -67,7 +128,7 @@ export function saveLocalRacerName(name: string): void {
 
 export function loadLocalRecords(): TrackRecord[] {
   try {
-    const raw = localStorage.getItem(RECORDS_KEY);
+    const raw = readWithFallback(RECORDS_KEY, LEGACY_RECORDS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as TrackRecord[]) : [];
@@ -102,7 +163,7 @@ export function saveLocalRecord(record: TrackRecord): boolean {
 
 export function loadGhostReplay(trackId: TrackId): GhostSample[] {
   try {
-    const raw = localStorage.getItem(`${GHOST_PREFIX}${trackId}`);
+    const raw = readWithFallback(`${GHOST_PREFIX}${trackId}`, `${LEGACY_GHOST_PREFIX}${trackId}`);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as GhostSample[]) : [];
@@ -114,7 +175,6 @@ export function loadGhostReplay(trackId: TrackId): GhostSample[] {
 export function saveGhostReplay(trackId: TrackId, samples: GhostSample[]): void {
   if (samples.length < 5) return;
   try {
-    // Store compact rounded numbers to stay well under localStorage limits
     const compact = samples.map((s) => ({
       t: Math.round(s.t * 100) / 100,
       x: Math.round(s.x * 100) / 100,

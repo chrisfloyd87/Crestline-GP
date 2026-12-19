@@ -1,29 +1,35 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   Camera,
   ChevronDown,
   ChevronUp,
   Flag,
+  Flame,
   Gamepad2,
   Pause,
   Play,
   RefreshCw,
   RotateCcw,
+  Settings,
   Trophy,
   Volume2,
   VolumeX,
-  ArrowLeft,
-  ArrowRight,
   Zap,
 } from 'lucide-react';
 import { JetSkiRaceEngine } from '../game/sceneEngine';
-import { buildTrackData, getTrackById } from '../game/tracks';
+import { buildFreestyleTrackData, buildTrackData, getTrackById } from '../game/tracks';
 import {
   DIFFICULTY_PRESETS,
+  ENGINE_CLASS_PRESETS,
   formatRaceTime,
+  formatSplitDelta,
   HULL_SPECS,
+  type EngineClassId,
   type GhostSample,
+  type PlayerOptions,
   type RaceDifficulty,
   type RaceFinishEntry,
   type RaceMode,
@@ -37,6 +43,10 @@ interface RaceViewportProps {
   trackId: TrackId;
   mode: RaceMode;
   difficulty: RaceDifficulty;
+  engineClass: EngineClassId;
+  playerOptions: PlayerOptions;
+  onUpdateOptions?: (next: PlayerOptions) => void;
+  onOpenOptions?: () => void;
   lapsOverride?: number;
   tournamentTitle?: string;
   localPlayerId: string;
@@ -60,16 +70,31 @@ const ORDINAL = (n: number) => {
   return `${n}TH`;
 };
 
-function detectTouchLayout(): boolean {
-  if (typeof window === 'undefined') return false;
+interface ViewportModeState {
+  isTouchUi: boolean;
+  isLandscapeMobile: boolean;
+}
+
+function detectViewportMode(): ViewportModeState {
+  if (typeof window === 'undefined') {
+    return { isTouchUi: false, isLandscapeMobile: false };
+  }
+  const w = window.innerWidth;
+  const h = window.innerHeight;
   const coarse = window.matchMedia?.('(pointer: coarse)')?.matches ?? false;
-  return coarse || window.innerWidth < 768;
+  const isLandscapeMobile = w > h && h <= 520 && w <= 1024;
+  const isTouchUi = coarse || w < 768 || isLandscapeMobile;
+  return { isTouchUi, isLandscapeMobile };
 }
 
 export const RaceViewport: React.FC<RaceViewportProps> = ({
   trackId,
   mode,
   difficulty,
+  engineClass,
+  playerOptions,
+  onUpdateOptions,
+  onOpenOptions,
   lapsOverride,
   tournamentTitle,
   localPlayerId,
@@ -92,35 +117,46 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
   onFinishRef.current = onRaceFinished;
   onSendRef.current = onSendNetworkState;
 
+  const isFreestyle = mode === 'freestyle';
   const track = useMemo(() => getTrackById(trackId), [trackId]);
-  const trackGeom = useMemo(() => buildTrackData(track), [track]);
+  const trackGeom = useMemo(
+    () => (isFreestyle ? buildFreestyleTrackData() : buildTrackData(track)),
+    [track, isFreestyle]
+  );
 
   const [telemetry, setTelemetry] = useState<RaceTelemetry>({
-    phase: 'countdown',
-    countdownValue: 3,
+    phase: isFreestyle ? 'racing' : 'countdown',
+    countdownValue: isFreestyle ? 0 : 3,
     elapsedMs: 0,
     currentLapMs: 0,
     bestLapMs: null,
+    splitDeltaMs: null,
     lap: 1,
-    totalLaps: lapsOverride ?? track.laps,
+    totalLaps: isFreestyle ? 0 : (lapsOverride ?? track.laps),
     position: 1,
-    totalRacers: mode === 'time_trial' ? 1 : fillBots ? 4 : 1,
+    totalRacers: mode === 'time_trial' || isFreestyle ? 1 : fillBots ? 4 : 1,
     speedKnots: 0,
     speedKmh: 0,
-    turboLevel: 1,
+    turboLevel: isFreestyle ? 5 : 1,
     boostActive: false,
     airborne: false,
     airTimeMs: 0,
+    bestAirTimeMs: 0,
+    stuntsLanded: 0,
+    freestyleScore: 0,
+    freestyleCombo: 1,
     stuntBanner: null,
     buoyBanner: null,
-    nextBuoySide: trackGeom.buoys[0]?.side ?? null,
+    nextBuoySide: isFreestyle ? null : (trackGeom.buoys[0]?.side ?? null),
     nextBuoyDist: 0,
     nextBuoyIndex: 0,
     wrongWay: false,
-    cameraMode: 'chase',
+    cameraMode: playerOptions.defaultCamera,
     muted: false,
     gamepadConnected: false,
     gamepadName: null,
+    rapierActive: false,
+    engineClass,
     minimapRacers: [],
     results: [],
   });
@@ -132,24 +168,36 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
   const [webglError, setWebglError] = useState<string | null>(null);
   const [retryKey, setRetryKey] = useState(0);
 
-  // Mobile / tablet touch controls state
-  const [isTouchUi, setIsTouchUi] = useState<boolean>(detectTouchLayout);
-  const [autoGas, setAutoGas] = useState<boolean>(true);
+  // Mobile / tablet touch controls state with independent multi-touch pointer tracking
+  const [viewportMode, setViewportMode] = useState<ViewportModeState>(detectViewportMode);
+  const { isTouchUi, isLandscapeMobile } = viewportMode;
+  const [autoGas, setAutoGas] = useState<boolean>(playerOptions.autoGas);
   const [steerUiValue, setSteerUiValue] = useState<number>(0);
   const [tuckPressed, setTuckPressed] = useState<boolean>(false);
   const [brakePressed, setBrakePressed] = useState<boolean>(false);
   const [manualGasPressed, setManualGasPressed] = useState<boolean>(false);
+  const [boostPressed, setBoostPressed] = useState<boolean>(false);
+
   const steerPadRef = useRef<HTMLDivElement | null>(null);
   const steerPointerIdRef = useRef<number | null>(null);
+  const gasPointerIdRef = useRef<number | null>(null);
+  const brakePointerIdRef = useRef<number | null>(null);
+  const tuckPointerIdRef = useRef<number | null>(null);
+  const boostPointerIdRef = useRef<number | null>(null);
+
+  // Keep local autoGas in sync when player changes it from Options modal
+  useEffect(() => {
+    setAutoGas(playerOptions.autoGas);
+  }, [playerOptions.autoGas]);
 
   useEffect(() => {
-    const updateTouchMode = () => setIsTouchUi(detectTouchLayout());
-    window.addEventListener('resize', updateTouchMode);
+    const updateViewportMode = () => setViewportMode(detectViewportMode());
+    window.addEventListener('resize', updateViewportMode);
     const mq = window.matchMedia?.('(pointer: coarse)');
-    mq?.addEventListener?.('change', updateTouchMode);
+    mq?.addEventListener?.('change', updateViewportMode);
     return () => {
-      window.removeEventListener('resize', updateTouchMode);
-      mq?.removeEventListener?.('change', updateTouchMode);
+      window.removeEventListener('resize', updateViewportMode);
+      mq?.removeEventListener?.('change', updateViewportMode);
     };
   }, []);
 
@@ -161,6 +209,11 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
     });
   }, [isTouchUi, autoGas]);
 
+  // Live apply player options (audio volumes, sensitivity, graphics DPR, control scheme)
+  useEffect(() => {
+    engineRef.current?.applyPlayerOptions(playerOptions);
+  }, [playerOptions]);
+
   const togglePause = () => {
     setPaused((prev) => {
       const next = !prev;
@@ -171,6 +224,28 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
 
   const togglePauseRef = useRef(togglePause);
   togglePauseRef.current = togglePause;
+
+  const handleToggleAutoGas = () => {
+    setAutoGas((prev) => {
+      const next = !prev;
+      if (onUpdateOptions) {
+        onUpdateOptions({ ...playerOptions, autoGas: next });
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (webglError) return;
+    const prevOverflow = document.body.style.overflow;
+    const prevScrollY = window.scrollY;
+    document.body.style.overflow = 'hidden';
+    window.scrollTo(0, 0);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.scrollTo(0, prevScrollY);
+    };
+  }, [webglError]);
 
   // Mount WebGL racing engine once per race session (or on manual retry)
   useEffect(() => {
@@ -185,6 +260,9 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
         trackId,
         mode,
         difficulty,
+        engineClass,
+        playerOptions,
+        personalBestMs,
         lapsOverride,
         localPlayerId,
         localRacerName,
@@ -207,7 +285,7 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
         },
       });
       engineRef.current = engine;
-      if (detectTouchLayout() && autoGas) {
+      if (detectViewportMode().isTouchUi && autoGas) {
         engine.setTouchControl({ autoGas: true });
       }
     } catch (err) {
@@ -247,7 +325,7 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
     };
     // Intentionally scoped to race session parameters so UI state updates never recreate WebGL
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trackId, mode, lapsOverride, retryKey]);
+  }, [trackId, mode, engineClass, lapsOverride, retryKey]);
 
   const updateSteerFromClientX = (clientX: number) => {
     const el = steerPadRef.current;
@@ -256,7 +334,6 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
     const center = rect.left + rect.width * 0.5;
     const half = Math.max(1, rect.width * 0.44);
     const raw = Math.max(-1, Math.min(1, (clientX - center) / half));
-    // Gentle center deadzone for straight-line stability
     const val = Math.abs(raw) < 0.08 ? 0 : raw;
     setSteerUiValue(val);
     engineRef.current?.setTouchControl({ steer: val });
@@ -297,23 +374,38 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
   }, [trackGeom]);
 
   const localFinish = telemetry.results.find((r) => r.isLocal);
+  const hudScale = isLandscapeMobile ? Math.min(playerOptions.hudScale, 0.9) : playerOptions.hudScale;
+  const hudOpacity = playerOptions.hudOpacity;
+  const leftHanded = playerOptions.controlScheme === 'left-handed';
+  const splitDeltaText = formatSplitDelta(telemetry.splitDeltaMs);
 
   if (webglError) {
     return (
-      <div className="fixed inset-x-0 top-16 bottom-0 z-20 bg-[#09131c]/95 backdrop-blur-sm flex items-center justify-center p-6">
+      <div
+        data-testid="race-webgl-fallback"
+        className="fixed inset-x-0 top-28 md:top-16 bottom-0 z-20 bg-[#09131c]/95 backdrop-blur-sm flex items-center justify-center p-6"
+      >
         <div ref={mountRef} className="hidden" />
         <div className="max-w-lg w-full bg-[#0f1e2c] border border-white/15 rounded-xl p-7 text-center space-y-4 shadow-2xl">
           <AlertTriangle className="w-10 h-10 text-amber-400 mx-auto" />
           <div>
             <div className="text-xs font-medium text-cyan-400">
-              {track.name} · {mode === 'time_trial' ? 'Time Trial' : mode === 'tournament' ? 'Tournament' : 'Championship Race'}
+              {track.name} ·{' '}
+              {isFreestyle
+                ? 'Freestyle Stunt Lagoon'
+                : mode === 'time_trial'
+                  ? 'Time Trial'
+                  : mode === 'tournament'
+                    ? 'Tournament'
+                    : 'Championship Race'}{' '}
+              · {ENGINE_CLASS_PRESETS[engineClass].label}
             </div>
             <h2 className="font-display text-2xl font-bold text-white mt-1">
               3D Race Viewport Unavailable
             </h2>
           </div>
           <p className="text-sm text-slate-300 leading-relaxed">
-            WebGL could not be initialized in this browser session, so the 3D water engine could not start. Enable hardware acceleration or try a WebGL2-capable browser, or continue using the menus above.
+            WebGL could not be initialized in this browser session, so the 3D water engine could not start. Enable hardware acceleration or try a WebGL2-capable browser, or continue using the navigation menus above.
           </p>
           <div className="text-xs font-mono text-slate-400 bg-[#09131c] border border-white/10 rounded-lg px-3 py-2 break-words">
             {webglError}
@@ -343,57 +435,145 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
   return (
     <div className="fixed inset-0 z-40 bg-[#09131c] select-none overflow-hidden">
       {/* Dedicated isolated WebGL canvas mount */}
-      <div ref={mountRef} className="w-full h-full" />
+      <div ref={mountRef} className="relative z-0 w-full h-full pointer-events-none" />
 
-      {/* Top-Left Minimal Race Telemetry */}
-      <div className="pointer-events-none fixed top-4 left-4 z-10 flex flex-col gap-2">
-        <div className="bg-[#09131c]/82 border border-white/15 rounded-lg px-4 py-2.5 flex items-baseline gap-5">
-          {mode !== 'time_trial' && (
+      {/* Top-Left Telemetry (Compact in Mobile Landscape) */}
+      <div
+        data-testid="hud-top-left"
+        style={{
+          opacity: hudOpacity,
+          transform: `scale(${hudScale})`,
+          transformOrigin: 'top left',
+        }}
+        className={`pointer-events-none absolute z-10 flex flex-col ${
+          isLandscapeMobile ? 'top-2 left-2 gap-1' : 'top-4 left-4 gap-2'
+        }`}
+      >
+        {isFreestyle ? (
+          <div
+            className={`bg-[#09131c]/82 border border-white/15 rounded-lg flex items-baseline ${
+              isLandscapeMobile ? 'px-2.5 py-1.5 gap-3' : 'px-4 py-2.5 gap-5'
+            }`}
+          >
             <div>
-              <div className="text-[11px] font-medium text-slate-400">Position</div>
-              <div className="font-display text-2xl font-bold text-amber-400 tabular-nums leading-tight">
-                {ORDINAL(telemetry.position)}
-                <span className="text-sm text-slate-400 font-medium"> / {telemetry.totalRacers}</span>
+              <div className="text-[10px] font-medium text-cyan-300 flex items-center gap-1">
+                <Flame className="w-3 h-3" />
+                <span>Stunt Score</span>
+              </div>
+              <div
+                className={`font-display font-bold text-amber-400 tabular-nums leading-tight ${
+                  isLandscapeMobile ? 'text-lg' : 'text-2xl'
+                }`}
+              >
+                {telemetry.freestyleScore.toLocaleString()}
               </div>
             </div>
-          )}
-          <div>
-            <div className="text-[11px] font-medium text-slate-400">Lap</div>
-            <div className="font-display text-2xl font-bold text-white tabular-nums leading-tight">
-              {telemetry.lap}
-              <span className="text-sm text-slate-400 font-medium"> / {telemetry.totalLaps}</span>
+            <div>
+              <div className="text-[10px] font-medium text-slate-400">Combo</div>
+              <div
+                className={`font-display font-bold text-cyan-300 tabular-nums leading-tight ${
+                  isLandscapeMobile ? 'text-lg' : 'text-2xl'
+                }`}
+              >
+                x{telemetry.freestyleCombo}
+              </div>
             </div>
+            {!isLandscapeMobile && (
+              <div className="hidden sm:block pl-2 border-l border-white/10">
+                <div className="text-[11px] font-medium text-slate-400">Freestyle Lagoon</div>
+                <div className="text-xs text-slate-300">
+                  {track.name} ·{' '}
+                  <span className="text-amber-300 font-semibold">
+                    {ENGINE_CLASS_PRESETS[engineClass].label}
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
-          <div className="hidden sm:block pl-2 border-l border-white/10">
-            <div className="text-[11px] font-medium text-slate-400">{track.name}</div>
-            <div className="text-xs text-slate-300">
-              {tournamentTitle ? tournamentTitle : mode === 'time_trial' ? 'Time Trial' : mode === 'multiplayer' ? 'Online GP' : 'Championship'} ·{' '}
-              <span className="text-cyan-300 font-semibold">{DIFFICULTY_PRESETS[difficulty].label}</span>
+        ) : (
+          <div
+            className={`bg-[#09131c]/82 border border-white/15 rounded-lg flex items-baseline ${
+              isLandscapeMobile ? 'px-2.5 py-1.5 gap-3' : 'px-4 py-2.5 gap-5'
+            }`}
+          >
+            {mode !== 'time_trial' && (
+              <div>
+                <div className="text-[10px] font-medium text-slate-400">Pos</div>
+                <div
+                  className={`font-display font-bold text-amber-400 tabular-nums leading-tight ${
+                    isLandscapeMobile ? 'text-lg' : 'text-2xl'
+                  }`}
+                >
+                  {ORDINAL(telemetry.position)}
+                  <span className="text-xs text-slate-400 font-medium">/{telemetry.totalRacers}</span>
+                </div>
+              </div>
+            )}
+            <div>
+              <div className="text-[10px] font-medium text-slate-400">Lap</div>
+              <div
+                className={`font-display font-bold text-white tabular-nums leading-tight ${
+                  isLandscapeMobile ? 'text-lg' : 'text-2xl'
+                }`}
+              >
+                {telemetry.lap}
+                <span className="text-xs text-slate-400 font-medium">/{telemetry.totalLaps}</span>
+              </div>
             </div>
+            {!isLandscapeMobile && (
+              <div className="hidden sm:block pl-2 border-l border-white/10">
+                <div className="text-[11px] font-medium text-slate-400">{track.name}</div>
+                <div className="text-xs text-slate-300">
+                  {tournamentTitle
+                    ? tournamentTitle
+                    : mode === 'time_trial'
+                      ? 'Time Trial'
+                      : mode === 'multiplayer'
+                        ? 'Online GP'
+                        : 'Championship'}{' '}
+                  ·{' '}
+                  <span className="text-amber-300 font-semibold">
+                    {ENGINE_CLASS_PRESETS[engineClass].label}
+                  </span>{' '}
+                  ·{' '}
+                  <span className="text-cyan-300 font-semibold">
+                    {DIFFICULTY_PRESETS[difficulty].label}
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
-        </div>
+        )}
 
-        {/* Next Slalom Buoy Callout (Classic Wave Race Red-Right / Yellow-Left) */}
-        {telemetry.phase === 'racing' && telemetry.nextBuoySide && (
-          <div className="bg-[#09131c]/82 border border-white/15 rounded-lg px-3.5 py-2 flex items-center gap-3 w-fit">
+        {/* Next Slalom Buoy Callout */}
+        {!isFreestyle && telemetry.phase === 'racing' && telemetry.nextBuoySide && (
+          <div
+            className={`bg-[#09131c]/82 border border-white/15 rounded-lg flex items-center w-fit ${
+              isLandscapeMobile ? 'px-2.5 py-1 gap-2' : 'px-3.5 py-2 gap-3'
+            }`}
+          >
             <span
-              className={`w-3.5 h-3.5 rounded-sm shrink-0 ${
-                telemetry.nextBuoySide === 'right' ? 'bg-red-500' : 'bg-yellow-400'
-              }`}
+              className={`rounded-sm shrink-0 ${
+                isLandscapeMobile ? 'w-2.5 h-2.5' : 'w-3.5 h-3.5'
+              } ${telemetry.nextBuoySide === 'right' ? 'bg-red-500' : 'bg-yellow-400'}`}
             />
-            <div className="text-xs font-semibold text-white tracking-wide flex items-center gap-1.5">
+            <div
+              className={`font-semibold text-white tracking-wide flex items-center gap-1 ${
+                isLandscapeMobile ? 'text-[11px]' : 'text-xs'
+              }`}
+            >
               {telemetry.nextBuoySide === 'right' ? (
                 <>
-                  <span>Pass Right</span>
+                  <span>Right</span>
                   <ArrowRight className="w-3.5 h-3.5 text-red-400" />
                 </>
               ) : (
                 <>
                   <ArrowLeft className="w-3.5 h-3.5 text-yellow-300" />
-                  <span>Pass Left</span>
+                  <span>Left</span>
                 </>
               )}
-              <span className="text-slate-400 font-mono tabular-nums ml-1">
+              <span className="text-slate-400 font-mono tabular-nums ml-0.5">
                 {telemetry.nextBuoyDist}m
               </span>
             </div>
@@ -401,88 +581,165 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
         )}
       </div>
 
-      {/* Top-Right Timing & Course Minimap */}
-      <div className="pointer-events-none fixed top-4 right-4 z-10 flex flex-col items-end gap-2">
-        <div className="bg-[#09131c]/82 border border-white/15 rounded-lg px-4 py-2.5 text-right">
-          <div className="text-[11px] font-medium text-slate-400">Race Time</div>
-          <div className="font-mono text-xl font-bold text-white tabular-nums leading-tight">
-            {formatRaceTime(telemetry.elapsedMs)}
+      {/* Top-Right Timing, Split Delta & Course Minimap */}
+      <div
+        data-testid="hud-top-right"
+        style={{
+          opacity: hudOpacity,
+          transform: `scale(${hudScale})`,
+          transformOrigin: 'top right',
+        }}
+        className={`pointer-events-none absolute z-10 flex flex-col items-end ${
+          isLandscapeMobile ? 'top-2 right-2 gap-1' : 'top-4 right-4 gap-2'
+        }`}
+      >
+        {isFreestyle ? (
+          <div
+            className={`bg-[#09131c]/82 border border-white/15 rounded-lg text-right ${
+              isLandscapeMobile ? 'px-2.5 py-1.5' : 'px-4 py-2.5'
+            }`}
+          >
+            <div className="text-[10px] font-medium text-slate-400">Best Air · Stunts</div>
+            <div
+              className={`font-mono font-bold text-white tabular-nums leading-tight ${
+                isLandscapeMobile ? 'text-base' : 'text-xl'
+              }`}
+            >
+              {(telemetry.bestAirTimeMs / 1000).toFixed(2)}s{' '}
+              <span className="text-cyan-300 text-xs font-semibold">
+                · {telemetry.stuntsLanded} landed
+              </span>
+            </div>
+            <div className="mt-1 flex items-center justify-end gap-2 pointer-events-auto">
+              <button
+                type="button"
+                onClick={() => engineRef.current?.resetFreestyleSpawn()}
+                className="px-2 py-0.5 rounded bg-slate-800/90 hover:bg-slate-700 border border-white/15 text-[10px] font-semibold text-slate-200 cursor-pointer"
+              >
+                Recenter (R)
+              </button>
+            </div>
           </div>
-          <div className="mt-1 flex items-center justify-end gap-3 text-[11px] text-slate-400 font-mono tabular-nums">
-            <span>Lap {formatRaceTime(telemetry.currentLapMs)}</span>
-            {personalBestMs ? (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="text-cyan-300">PB {formatRaceTime(personalBestMs)}</span>
-              </>
-            ) : null}
+        ) : (
+          <div
+            className={`bg-[#09131c]/82 border border-white/15 rounded-lg text-right ${
+              isLandscapeMobile ? 'px-2.5 py-1.5' : 'px-4 py-2.5'
+            }`}
+          >
+            <div className="flex items-center justify-end gap-2">
+              <span className="text-[10px] font-medium text-slate-400">Time</span>
+              {splitDeltaText && (
+                <span
+                  data-testid="hud-split-delta"
+                  className={`text-[10px] font-mono font-bold tabular-nums px-1.5 py-0.5 rounded ${
+                    (telemetry.splitDeltaMs ?? 0) <= 0
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'bg-amber-500/20 text-amber-300'
+                  }`}
+                >
+                  {splitDeltaText}
+                </span>
+              )}
+            </div>
+            <div
+              className={`font-mono font-bold text-white tabular-nums leading-tight ${
+                isLandscapeMobile ? 'text-base' : 'text-xl'
+              }`}
+            >
+              {formatRaceTime(telemetry.elapsedMs)}
+            </div>
+            {!isLandscapeMobile && (
+              <div className="mt-1 flex items-center justify-end gap-3 text-[11px] text-slate-400 font-mono tabular-nums">
+                <span>Lap {formatRaceTime(telemetry.currentLapMs)}</span>
+                {personalBestMs ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-cyan-300">PB {formatRaceTime(personalBestMs)}</span>
+                  </>
+                ) : null}
+              </div>
+            )}
           </div>
-        </div>
+        )}
 
-        {/* Live Course Minimap */}
-        <div className="hidden sm:block bg-[#09131c]/82 border border-white/15 rounded-lg p-1.5">
-          <svg width={minimapData.mapW} height={minimapData.mapH} className="block">
-            <polygon
-              points={minimapData.pts}
-              fill="none"
-              stroke="rgba(148,163,184,0.38)"
-              strokeWidth="4"
-              strokeLinejoin="round"
-            />
-            {trackGeom.buoys.map((b, idx) => {
-              const { px, py } = minimapData.project(b.x, b.z);
-              const isNext = telemetry.phase !== 'finished' && idx === telemetry.nextBuoyIndex;
-              return (
-                <circle
-                  key={`buoy-${idx}`}
-                  cx={px}
-                  cy={py}
-                  r={isNext ? 3.4 : 1.7}
-                  fill={b.side === 'right' ? '#ef4444' : '#facc15'}
-                  stroke={isNext ? '#ffffff' : 'none'}
-                  strokeWidth={isNext ? 1.3 : 0}
-                  opacity={isNext ? 1 : 0.72}
-                />
-              );
-            })}
-            {telemetry.minimapRacers.map((r) => {
-              const { px, py } = minimapData.project(r.x, r.z);
-              return (
-                <circle
-                  key={r.id}
-                  cx={px}
-                  cy={py}
-                  r={r.isLocal ? 4.5 : 3.2}
-                  fill={r.isLocal ? '#f59e0b' : r.color}
-                  stroke="#09131c"
-                  strokeWidth="1.2"
-                />
-              );
-            })}
-          </svg>
-        </div>
+        {/* Live Course Minimap (Hidden on mobile landscape & compact phones to keep water view unobstructed) */}
+        {!isLandscapeMobile && !isTouchUi && (
+          <div className="hidden sm:block bg-[#09131c]/82 border border-white/15 rounded-lg p-1.5">
+            <svg width={minimapData.mapW} height={minimapData.mapH} className="block">
+              <polygon
+                points={minimapData.pts}
+                fill="none"
+                stroke="rgba(148,163,184,0.38)"
+                strokeWidth="4"
+                strokeLinejoin="round"
+              />
+              {trackGeom.buoys.map((b, idx) => {
+                const { px, py } = minimapData.project(b.x, b.z);
+                const isNext = !isFreestyle && telemetry.phase !== 'finished' && idx === telemetry.nextBuoyIndex;
+                return (
+                  <circle
+                    key={`buoy-${idx}`}
+                    cx={px}
+                    cy={py}
+                    r={isNext ? 3.4 : 1.7}
+                    fill={b.side === 'right' ? '#ef4444' : '#facc15'}
+                    stroke={isNext ? '#ffffff' : 'none'}
+                    strokeWidth={isNext ? 1.3 : 0}
+                    opacity={isNext ? 1 : 0.72}
+                  />
+                );
+              })}
+              {telemetry.minimapRacers.map((r) => {
+                const { px, py } = minimapData.project(r.x, r.z);
+                return (
+                  <circle
+                    key={r.id}
+                    cx={px}
+                    cy={py}
+                    r={r.isLocal ? 4.5 : 3.2}
+                    fill={r.isLocal ? '#f59e0b' : r.color}
+                    stroke="#09131c"
+                    strokeWidth="1.2"
+                  />
+                );
+              })}
+            </svg>
+          </div>
+        )}
       </div>
 
       {/* Center Dynamic Countdown / Buoy / Stunt / Wrong-Way Callouts */}
-      <div className="pointer-events-none fixed inset-x-0 top-20 z-10 flex flex-col items-center gap-2">
-        {telemetry.phase === 'countdown' && (
-          <div className="mt-12 bg-[#09131c]/85 border border-amber-400/40 rounded-xl px-8 py-4 text-center">
-            <div className="text-xs font-semibold text-amber-300 tracking-wider">Get Ready</div>
-            <div className="font-display text-6xl font-bold text-white tabular-nums">
+      <div
+        className={`pointer-events-none absolute inset-x-0 z-10 flex flex-col items-center gap-1.5 ${
+          isLandscapeMobile ? 'top-2' : 'top-20'
+        }`}
+      >
+        {!isFreestyle && telemetry.phase === 'countdown' && (
+          <div
+            className={`bg-[#09131c]/85 border border-amber-400/40 rounded-xl text-center ${
+              isLandscapeMobile ? 'mt-4 px-5 py-2' : 'mt-12 px-8 py-4'
+            }`}
+          >
+            <div className="text-[11px] font-semibold text-amber-300 tracking-wider">Get Ready</div>
+            <div
+              className={`font-display font-bold text-white tabular-nums ${
+                isLandscapeMobile ? 'text-4xl' : 'text-6xl'
+              }`}
+            >
               {telemetry.countdownValue > 0 ? telemetry.countdownValue : 'GO!'}
             </div>
           </div>
         )}
 
         {telemetry.wrongWay && (
-          <div className="bg-red-600/90 border border-red-300/40 rounded-lg px-5 py-2 font-display text-lg font-bold text-white tracking-wide">
+          <div className="bg-red-600/90 border border-red-300/40 rounded-lg px-4 py-1.5 font-display text-sm sm:text-lg font-bold text-white tracking-wide">
             Wrong Way — Turn Around
           </div>
         )}
 
         {telemetry.buoyBanner && (
           <div
-            className={`rounded-lg px-4 py-1.5 font-display text-sm font-bold tracking-wide border ${
+            className={`rounded-lg px-3.5 py-1 font-display text-xs sm:text-sm font-bold tracking-wide border ${
               telemetry.buoyBanner.kind === 'hit'
                 ? 'bg-emerald-950/90 border-emerald-400/50 text-emerald-300'
                 : telemetry.buoyBanner.kind === 'miss'
@@ -495,16 +752,17 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
         )}
 
         {telemetry.stuntBanner && (
-          <div className="bg-cyan-950/90 border border-cyan-400/50 rounded-lg px-4 py-1.5 font-display text-sm font-bold text-cyan-200 tracking-wide">
+          <div className="bg-cyan-950/90 border border-cyan-400/50 rounded-lg px-3.5 py-1 font-display text-xs sm:text-sm font-bold text-cyan-200 tracking-wide">
             {telemetry.stuntBanner}
           </div>
         )}
       </div>
 
-      {/* Desktop Collapsible Bottom Telemetry & Control Dock (Hidden on compact Touch UI to prevent overlap) */}
+      {/* Desktop Collapsible Bottom Telemetry & Control Dock */}
       {!isTouchUi && (
         <div
-          className={`fixed bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center transition-transform duration-200 ${
+          style={{ opacity: hudOpacity }}
+          className={`absolute bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center transition-transform duration-200 ${
             dockCollapsed ? 'translate-y-[calc(100%-24px)]' : 'translate-y-0'
           }`}
         >
@@ -529,7 +787,7 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
               </div>
             </div>
 
-            {/* Wave Race 64 Style 5-Bar Turbo Power Gauge */}
+            {/* 5-Bar Turbo Power Gauge */}
             <div className="flex flex-col gap-1 min-w-[136px]">
               <div className="flex items-center justify-between text-[11px] font-semibold">
                 <span className={telemetry.boostActive ? 'text-cyan-300' : 'text-slate-300'}>
@@ -573,6 +831,19 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
               >
                 {telemetry.muted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4" />}
               </button>
+              {onOpenOptions && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!paused) togglePause();
+                    onOpenOptions();
+                  }}
+                  title="Options"
+                  className="p-2 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer"
+                >
+                  <Settings className="w-4 h-4" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={togglePause}
@@ -595,22 +866,21 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
                   <span aria-hidden="true">·</span>
                   <span>RT Gas</span>
                   <span aria-hidden="true">·</span>
-                  <span>LT Brake</span>
-                  <span aria-hidden="true">·</span>
                   <span>RB/X Boost</span>
                 </>
               ) : (
                 <>
-                  <span>WASD / Arrows</span>
+                  <span>{leftHanded ? 'IJKL / Arrows' : 'WASD / Arrows'}</span>
                   <span aria-hidden="true">·</span>
                   <span>Space Boost/Stunt</span>
                   <span aria-hidden="true">·</span>
                   <span>Shift Tuck</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1 text-slate-300">
-                    <Gamepad2 className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Gamepad Ready</span>
-                  </span>
+                  {isFreestyle && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>R Recenter</span>
+                    </>
+                  )}
                 </>
               )}
             </div>
@@ -618,21 +888,32 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
         </div>
       )}
 
-      {/* Redesigned Mobile / Tablet Touch Controls Overlay (Auto-Gas + Analog Steer Slider + One-Tap Boost/Stunt) */}
+      {/* Multi-Touch Mobile & Landscape Controls Overlay */}
       {isTouchUi && telemetry.phase !== 'finished' && (
         <>
           {/* Compact Single-Line Bottom-Center Speed & Quick Action Bar */}
-          <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-20 pointer-events-auto">
-            <div className="h-10 bg-[#09131c]/90 border border-white/15 rounded-xl px-3 flex items-center gap-2 whitespace-nowrap shadow-lg">
-              <div className="pr-2 border-r border-white/10 flex items-baseline gap-0.5">
-                <span className="font-display text-base font-bold text-white tabular-nums leading-none">
+          <div
+            data-testid="touch-quick-bar"
+            style={{ opacity: hudOpacity }}
+            className={`absolute left-1/2 -translate-x-1/2 z-20 pointer-events-auto ${
+              isLandscapeMobile ? 'bottom-2' : 'bottom-3'
+            }`}
+          >
+            <div
+              className={`bg-[#09131c]/90 border border-white/15 rounded-xl px-2.5 flex items-center gap-1.5 whitespace-nowrap shadow-lg ${
+                isLandscapeMobile ? 'h-9' : 'h-10'
+              }`}
+            >
+              <div className="pr-1.5 border-r border-white/10 flex items-baseline gap-0.5">
+                <span className="font-display text-sm sm:text-base font-bold text-white tabular-nums leading-none">
                   {telemetry.speedKnots}
                 </span>
-                <span className="text-[10px] font-semibold text-cyan-400">KN</span>
+                <span className="text-[9px] font-semibold text-cyan-400">KN</span>
               </div>
               <button
                 type="button"
-                onClick={() => setAutoGas((v) => !v)}
+                data-testid="touch-auto-gas"
+                onClick={handleToggleAutoGas}
                 className={`px-2 py-1 rounded-md text-[10px] font-bold tracking-wide border whitespace-nowrap transition-colors ${
                   autoGas
                     ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-300'
@@ -668,10 +949,16 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
             </div>
           </div>
 
-          {/* Bottom-Left: Continuous Analog Steering Thumb-Slider */}
-          <div className="fixed bottom-16 left-3 sm:left-4 z-20 pointer-events-auto">
+          {/* Continuous Analog Steering Thumb-Slider (Left by default; Right in Left-Handed mode) */}
+          <div
+            style={{ opacity: hudOpacity }}
+            className={`absolute z-20 pointer-events-auto ${
+              isLandscapeMobile ? 'bottom-2.5' : 'bottom-16'
+            } ${leftHanded ? 'right-3' : 'left-3'}`}
+          >
             <div
               ref={steerPadRef}
+              data-testid="touch-steer-pad"
               role="slider"
               aria-label="Steering Pad"
               aria-valuemin={-100}
@@ -692,11 +979,15 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
                 if (steerPointerIdRef.current !== e.pointerId) return;
                 resetSteerPad();
               }}
-              onPointerCancel={resetSteerPad}
+              onPointerCancel={(e) => {
+                if (steerPointerIdRef.current !== e.pointerId) return;
+                resetSteerPad();
+              }}
               onLostPointerCapture={resetSteerPad}
-              className="relative w-36 sm:w-44 h-16 rounded-2xl bg-[#09131c]/82 border border-white/20 shadow-lg touch-none select-none flex items-center justify-between px-3 overflow-hidden"
+              className={`relative rounded-2xl bg-[#09131c]/82 border border-white/20 shadow-lg touch-none select-none flex items-center justify-between px-3 overflow-hidden ${
+                isLandscapeMobile ? 'w-36 h-14' : 'w-32 sm:w-40 h-15'
+              }`}
             >
-              {/* Center track groove */}
               <div className="absolute inset-x-3.5 top-1/2 -translate-y-1/2 h-1.5 rounded-full bg-white/10 pointer-events-none" />
               <ArrowLeft
                 className={`w-4 h-4 relative z-10 transition-colors ${
@@ -711,38 +1002,52 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
                   steerUiValue > 0.1 ? 'text-cyan-300' : 'text-slate-400'
                 }`}
               />
-              {/* Live analog thumb puck */}
               <div
                 style={{ left: `${50 + steerUiValue * 34}%` }}
-                className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-9 h-9 rounded-xl bg-cyan-400/25 border-2 border-cyan-300/80 shadow-sm transition-[left] duration-75"
+                className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-xl bg-cyan-400/25 border-2 border-cyan-300/80 shadow-sm transition-[left] duration-75"
               />
             </div>
           </div>
 
-          {/* Bottom-Right: Right-Thumb Boost/Stunt Hub + Brake/Tuck (+ Manual Gas when Auto-Gas is OFF) */}
-          <div className="fixed bottom-16 right-3 sm:right-4 z-20 flex items-end gap-2 pointer-events-auto">
-            {/* Secondary stack: Wave Tuck & Brake (plus Gas pedal when Auto-Gas is disabled) */}
+          {/* Multi-Touch Action Cluster: Ergonomic Side-by-Side GAS + BOOST + Compact TUCK/BRAKE */}
+          <div
+            style={{ opacity: hudOpacity }}
+            className={`absolute z-20 flex items-end gap-1.5 pointer-events-auto ${
+              isLandscapeMobile ? 'bottom-2.5' : 'bottom-16'
+            } ${leftHanded ? 'left-3 flex-row-reverse' : 'right-3'}`}
+          >
+            {/* Compact TUCK + BRAKE vertical pair */}
             <div className="flex flex-col gap-1.5">
               <button
                 type="button"
+                data-testid="touch-tuck-btn"
                 onPointerDown={(e) => {
                   e.preventDefault();
+                  tuckPointerIdRef.current = e.pointerId;
+                  e.currentTarget.setPointerCapture(e.pointerId);
                   setTuckPressed(true);
                   engineRef.current?.setTouchControl({ pitchTrim: -1 });
                 }}
-                onPointerUp={() => {
+                onPointerUp={(e) => {
+                  if (tuckPointerIdRef.current !== e.pointerId) return;
+                  tuckPointerIdRef.current = null;
                   setTuckPressed(false);
                   engineRef.current?.setTouchControl({ pitchTrim: 0 });
                 }}
-                onPointerCancel={() => {
+                onPointerCancel={(e) => {
+                  if (tuckPointerIdRef.current !== e.pointerId) return;
+                  tuckPointerIdRef.current = null;
                   setTuckPressed(false);
                   engineRef.current?.setTouchControl({ pitchTrim: 0 });
                 }}
-                onPointerLeave={() => {
+                onLostPointerCapture={() => {
+                  tuckPointerIdRef.current = null;
                   setTuckPressed(false);
                   engineRef.current?.setTouchControl({ pitchTrim: 0 });
                 }}
-                className={`w-14 h-9 rounded-xl border text-[10px] font-display font-bold tracking-wide touch-none select-none transition-colors ${
+                className={`rounded-xl border text-[10px] font-display font-bold tracking-wide touch-none select-none transition-colors ${
+                  isLandscapeMobile ? 'w-[50px] h-8' : 'w-[50px] h-9'
+                } ${
                   tuckPressed
                     ? 'bg-cyan-500/90 border-cyan-200 text-slate-950'
                     : 'bg-[#09131c]/82 border-white/20 text-slate-200'
@@ -752,24 +1057,34 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
               </button>
               <button
                 type="button"
+                data-testid="touch-brake-btn"
                 onPointerDown={(e) => {
                   e.preventDefault();
+                  brakePointerIdRef.current = e.pointerId;
+                  e.currentTarget.setPointerCapture(e.pointerId);
                   setBrakePressed(true);
                   engineRef.current?.setTouchControl({ brake: 1 });
                 }}
-                onPointerUp={() => {
+                onPointerUp={(e) => {
+                  if (brakePointerIdRef.current !== e.pointerId) return;
+                  brakePointerIdRef.current = null;
                   setBrakePressed(false);
                   engineRef.current?.setTouchControl({ brake: 0 });
                 }}
-                onPointerCancel={() => {
+                onPointerCancel={(e) => {
+                  if (brakePointerIdRef.current !== e.pointerId) return;
+                  brakePointerIdRef.current = null;
                   setBrakePressed(false);
                   engineRef.current?.setTouchControl({ brake: 0 });
                 }}
-                onPointerLeave={() => {
+                onLostPointerCapture={() => {
+                  brakePointerIdRef.current = null;
                   setBrakePressed(false);
                   engineRef.current?.setTouchControl({ brake: 0 });
                 }}
-                className={`w-14 h-10 rounded-xl border text-[10px] font-display font-bold tracking-wide touch-none select-none transition-colors ${
+                className={`rounded-xl border text-[10px] font-display font-bold tracking-wide touch-none select-none transition-colors ${
+                  isLandscapeMobile ? 'w-[50px] h-9' : 'w-[50px] h-10'
+                } ${
                   brakePressed
                     ? 'bg-rose-500 border-rose-200 text-white'
                     : 'bg-[#09131c]/82 border-white/20 text-rose-300'
@@ -777,38 +1092,51 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
               >
                 BRAKE
               </button>
-              {!autoGas && (
-                <button
-                  type="button"
-                  onPointerDown={(e) => {
-                    e.preventDefault();
-                    setManualGasPressed(true);
-                    engineRef.current?.setTouchControl({ throttle: 1 });
-                  }}
-                  onPointerUp={() => {
-                    setManualGasPressed(false);
-                    engineRef.current?.setTouchControl({ throttle: 0 });
-                  }}
-                  onPointerCancel={() => {
-                    setManualGasPressed(false);
-                    engineRef.current?.setTouchControl({ throttle: 0 });
-                  }}
-                  onPointerLeave={() => {
-                    setManualGasPressed(false);
-                    engineRef.current?.setTouchControl({ throttle: 0 });
-                  }}
-                  className={`w-14 h-11 rounded-xl border text-xs font-display font-bold tracking-wide touch-none select-none transition-colors ${
-                    manualGasPressed
-                      ? 'bg-emerald-400 border-emerald-200 text-slate-950'
-                      : 'bg-cyan-500/85 border-cyan-300/50 text-slate-950'
-                  }`}
-                >
-                  GAS
-                </button>
-              )}
             </div>
 
-            {/* Primary One-Tap Context-Aware BOOST / STUNT Button with Integrated 5-Bar Power Gauge */}
+            {/* Dedicated Multi-Touch GAS Pedal directly beside BOOST when Auto-Gas is OFF */}
+            {!autoGas && (
+              <button
+                type="button"
+                data-testid="touch-gas-btn"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  gasPointerIdRef.current = e.pointerId;
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  setManualGasPressed(true);
+                  engineRef.current?.setTouchControl({ throttle: 1 });
+                }}
+                onPointerUp={(e) => {
+                  if (gasPointerIdRef.current !== e.pointerId) return;
+                  gasPointerIdRef.current = null;
+                  setManualGasPressed(false);
+                  engineRef.current?.setTouchControl({ throttle: 0 });
+                }}
+                onPointerCancel={(e) => {
+                  if (gasPointerIdRef.current !== e.pointerId) return;
+                  gasPointerIdRef.current = null;
+                  setManualGasPressed(false);
+                  engineRef.current?.setTouchControl({ throttle: 0 });
+                }}
+                onLostPointerCapture={() => {
+                  gasPointerIdRef.current = null;
+                  setManualGasPressed(false);
+                  engineRef.current?.setTouchControl({ throttle: 0 });
+                }}
+                className={`rounded-2xl border-2 flex flex-col items-center justify-center gap-0.5 font-display font-extrabold tracking-wide touch-none select-none transition-colors ${
+                  isLandscapeMobile ? 'w-[64px] h-[74px] text-xs' : 'w-[58px] h-[82px] text-xs'
+                } ${
+                  manualGasPressed
+                    ? 'bg-emerald-400 border-emerald-200 text-slate-950 shadow-lg shadow-emerald-500/25'
+                    : 'bg-cyan-500/85 border-cyan-300/60 text-slate-950'
+                }`}
+              >
+                <span>GAS</span>
+                <span className="text-[9px] font-bold opacity-80">HOLD</span>
+              </button>
+            )}
+
+            {/* Context-Aware One-Tap / Multi-Touch BOOST & STUNT Hub */}
             {(() => {
               const canBoost = telemetry.turboLevel >= 2 && !telemetry.boostActive && !telemetry.airborne;
               const isStunt = telemetry.airborne;
@@ -823,28 +1151,47 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
 
               const label = isStunt ? 'STUNT' : isBoosting ? 'BOOSTING' : 'BOOST';
               const sublabel = isStunt
-                ? 'TAP MID-AIR'
+                ? 'TAP AIR'
                 : isBoosting
                   ? 'ACTIVE'
                   : canBoost
-                    ? 'TAP READY'
+                    ? 'TAP GO'
                     : `${telemetry.turboLevel}/2 BARS`;
 
               return (
                 <button
                   type="button"
+                  data-testid="touch-boost-btn"
                   onPointerDown={(e) => {
                     e.preventDefault();
+                    boostPointerIdRef.current = e.pointerId;
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    setBoostPressed(true);
                     engineRef.current?.triggerTouchBoostOrStunt();
                   }}
-                  className={`w-[88px] h-[88px] rounded-2xl border-2 flex flex-col items-center justify-between py-2 px-1.5 touch-none select-none active:scale-95 transition-all ${btnStyle}`}
+                  onPointerUp={(e) => {
+                    if (boostPointerIdRef.current !== e.pointerId) return;
+                    boostPointerIdRef.current = null;
+                    setBoostPressed(false);
+                  }}
+                  onPointerCancel={(e) => {
+                    if (boostPointerIdRef.current !== e.pointerId) return;
+                    boostPointerIdRef.current = null;
+                    setBoostPressed(false);
+                  }}
+                  onLostPointerCapture={() => {
+                    boostPointerIdRef.current = null;
+                    setBoostPressed(false);
+                  }}
+                  className={`rounded-2xl border-2 flex flex-col items-center justify-between py-1.5 px-1.5 touch-none select-none transition-all ${
+                    isLandscapeMobile ? 'w-[76px] h-[74px]' : 'w-[76px] h-[82px]'
+                  } ${boostPressed ? 'scale-95' : ''} ${btnStyle}`}
                 >
-                  <Zap className="w-5 h-5 shrink-0" />
+                  <Zap className="w-4 h-4 shrink-0" />
                   <div className="text-center leading-tight">
-                    <div className="font-display text-sm font-extrabold tracking-wide">{label}</div>
-                    <div className="text-[9px] font-bold opacity-85">{sublabel}</div>
+                    <div className="font-display text-xs sm:text-sm font-extrabold tracking-wide">{label}</div>
+                    <div className="text-[8px] font-bold opacity-85">{sublabel}</div>
                   </div>
-                  {/* Built-in 5-bar Turbo charge strip */}
                   <div className="w-full grid grid-cols-5 gap-0.5 px-1">
                     {[1, 2, 3, 4, 5].map((bar) => (
                       <span
@@ -870,12 +1217,15 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
 
       {/* Pause Modal */}
       {paused && telemetry.phase !== 'finished' && (
-        <div className="fixed inset-0 z-30 bg-[#09131c]/85 flex items-center justify-center p-4">
+        <div className="absolute inset-0 z-30 bg-[#09131c]/85 flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#0f1e2c] border border-white/15 rounded-xl p-6 space-y-5">
             <div>
-              <h2 className="font-display text-2xl font-bold text-white">Race Paused</h2>
+              <h2 className="font-display text-2xl font-bold text-white">
+                {isFreestyle ? 'Freestyle Paused' : 'Race Paused'}
+              </h2>
               <p className="text-sm text-slate-400 mt-1">
-                {track.name} · Lap {telemetry.lap} of {telemetry.totalLaps}
+                {track.name} · {ENGINE_CLASS_PRESETS[engineClass].label}
+                {!isFreestyle ? ` · Lap ${telemetry.lap} of ${telemetry.totalLaps}` : ' · Stunt Lagoon'}
               </p>
             </div>
 
@@ -894,7 +1244,9 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
                 L-Stick Steer · RT / A Gas · LT / B Brake · RB / X / Y Boost &amp; Stunt · LB / L-Up Tuck · Back Camera · Start Resume
               </div>
               <div className="border-t border-white/10 pt-1.5 text-slate-400">
-                <span className="text-slate-200 font-semibold">Keyboard:</span> WASD / Arrows · Space Boost · Shift Tuck · C Camera
+                <span className="text-slate-200 font-semibold">Keyboard:</span>{' '}
+                {leftHanded ? 'IJKL / Arrows' : 'WASD / Arrows'} · Space Boost · Shift Tuck · C Camera
+                {isFreestyle ? ' · R Recenter' : ''}
               </div>
             </div>
 
@@ -904,15 +1256,25 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
                 onClick={togglePause}
                 className="w-full py-2.5 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm transition-colors cursor-pointer"
               >
-                Resume Race
+                {isFreestyle ? 'Resume Freestyle' : 'Resume Race'}
               </button>
+              {onOpenOptions && (
+                <button
+                  type="button"
+                  onClick={onOpenOptions}
+                  className="w-full py-2.5 px-4 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Settings className="w-4 h-4" />
+                  <span>Options &amp; Controls</span>
+                </button>
+              )}
               {mode !== 'multiplayer' && (
                 <button
                   type="button"
                   onClick={onRematch}
                   className="w-full py-2.5 px-4 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-semibold text-sm transition-colors cursor-pointer"
                 >
-                  Restart Course
+                  {isFreestyle ? 'Reset Stunt Session' : 'Restart Course'}
                 </button>
               )}
               <button
@@ -928,13 +1290,20 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
       )}
 
       {/* Finish Podium & Results Overlay */}
-      {telemetry.phase === 'finished' && (
-        <div className="fixed inset-0 z-30 bg-[#09131c]/88 flex items-center justify-center p-4 overflow-y-auto">
+      {!isFreestyle && telemetry.phase === 'finished' && (
+        <div className="absolute inset-0 z-30 bg-[#09131c]/88 flex items-center justify-center p-4 overflow-y-auto">
           <div className="w-full max-w-2xl bg-[#0f1e2c] border border-white/15 rounded-xl p-6 sm:p-8 space-y-6">
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/10 pb-5">
               <div>
                 <div className="text-xs font-medium text-cyan-400">
-                  {track.name} · {mode === 'time_trial' ? 'Time Trial' : mode === 'tournament' ? (tournamentTitle || 'Tournament Leg') : mode === 'multiplayer' ? 'Multiplayer GP' : 'Championship Race'}
+                  {track.name} · {ENGINE_CLASS_PRESETS[engineClass].label} ·{' '}
+                  {mode === 'time_trial'
+                    ? 'Time Trial'
+                    : mode === 'tournament'
+                      ? (tournamentTitle || 'Tournament Leg')
+                      : mode === 'multiplayer'
+                        ? 'Multiplayer GP'
+                        : 'Championship Race'}
                 </div>
                 <h2 className="font-display text-3xl font-bold text-white mt-1 flex items-center gap-3">
                   <Flag className="w-7 h-7 text-amber-400" />
@@ -1011,7 +1380,7 @@ export const RaceViewport: React.FC<RaceViewportProps> = ({
                         {row.isLocal ? ' (You)' : row.isBot ? ' · AI' : ''}
                       </td>
                       <td className="py-2.5 px-3 text-slate-400">
-                        {HULL_SPECS[row.craftHull].name}
+                        {(HULL_SPECS[row.craftHull] ?? HULL_SPECS.marlin).name}
                       </td>
                       <td className="py-2.5 pl-3 text-right font-mono tabular-nums">
                         {row.finished ? formatRaceTime(row.totalTimeMs) : 'Racing'}

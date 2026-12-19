@@ -1,4 +1,6 @@
-import express from 'express';
+import express, { type Request, type Response, type NextFunction } from 'express';
+import crypto from 'crypto';
+import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -6,6 +8,93 @@ import { WebSocketServer, WebSocket } from 'ws';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const ADMIN_EMAIL = 'drchrisfloyd13@gmail.com';
+const ADMIN_UNLOCKS = [
+  'all_circuits',
+  'all_watercraft',
+  'apex_hull',
+  'max_tuning',
+  'admin_panel',
+];
+
+// Load Firebase API key from local project config for server-side Firebase ID token verification
+let firebaseApiKey = '';
+try {
+  const cfgRaw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
+  const cfg = JSON.parse(cfgRaw) as { apiKey?: string };
+  firebaseApiKey = typeof cfg.apiKey === 'string' ? cfg.apiKey : '';
+} catch {
+  firebaseApiKey = '';
+}
+
+interface VerifiedAuthUser {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  isAdmin: boolean;
+}
+
+const tokenCache = new Map<string, { user: VerifiedAuthUser; expiresAt: number }>();
+
+async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedAuthUser | null> {
+  if (!idToken || idToken.length < 20 || !firebaseApiKey) return null;
+  const hash = crypto.createHash('sha256').update(idToken).digest('hex');
+  const cached = tokenCache.get(hash);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.user;
+  }
+
+  try {
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseApiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      users?: { localId?: string; email?: string; emailVerified?: boolean }[];
+    };
+    const u = data.users?.[0];
+    if (!u || !u.localId || !u.email) return null;
+    const emailLower = u.email.toLowerCase();
+    const emailVerified = Boolean(u.emailVerified);
+    const verified: VerifiedAuthUser = {
+      uid: u.localId,
+      email: emailLower,
+      emailVerified,
+      isAdmin: emailVerified && emailLower === ADMIN_EMAIL,
+    };
+    tokenCache.set(hash, { user: verified, expiresAt: Date.now() + 60_000 });
+    return verified;
+  } catch {
+    return null;
+  }
+}
+
+function extractBearerToken(req: Request): string {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return '';
+  return header.slice('Bearer '.length).trim();
+}
+
+async function requireAdmin(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const token = extractBearerToken(req);
+  if (!token) {
+    res.status(401).json({ error: 'Authentication token required.' });
+    return;
+  }
+  const verified = await verifyFirebaseIdToken(token);
+  if (!verified || !verified.isAdmin) {
+    res.status(403).json({ error: 'Admin privileges required.' });
+    return;
+  }
+  (req as Request & { adminUser?: VerifiedAuthUser }).adminUser = verified;
+  next();
+}
 
 interface ServerWatercraft {
   hullId: string;
@@ -50,6 +139,7 @@ interface RoomRecord {
   trackId: string;
   laps: number;
   difficulty: 'rookie' | 'pro' | 'champion';
+  engineClass: '50cc' | '150cc' | '250cc';
   status: 'lobby' | 'countdown' | 'racing' | 'finished';
   maxPlayers: number;
   fillBots: boolean;
@@ -67,11 +157,17 @@ const VALID_TRACKS = new Set([
   'venice-canals',
   'prism-reef',
   'aegean-caldera',
+  'kyoto-lanterns',
+  'sahara-oasis',
+  'biolum-lagoon',
 ]);
 const VALID_DIFFICULTIES = new Set(['rookie', 'pro', 'champion']);
+const VALID_ENGINE_CLASSES = new Set(['50cc', '150cc', '250cc']);
 const rooms = new Map<string, RoomRecord>();
 const clientToRoom = new Map<string, string>();
 const allSockets = new Map<string, WebSocket>();
+let activeAnnouncement: string | null = null;
+const serverStartMs = Date.now();
 
 function makeId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}`;
@@ -90,6 +186,7 @@ function serializeRoom(room: RoomRecord) {
     trackId: room.trackId,
     laps: room.laps,
     difficulty: room.difficulty,
+    engineClass: room.engineClass,
     status: room.status,
     maxPlayers: room.maxPlayers,
     fillBots: room.fillBots,
@@ -105,14 +202,18 @@ function serializeRoom(room: RoomRecord) {
   };
 }
 
-function broadcastRoomList(): void {
-  const list = Array.from(rooms.values()).map(serializeRoom);
-  const payload = JSON.stringify({ type: 'room:list', rooms: list });
+function broadcastGlobal(msg: Record<string, unknown>): void {
+  const payload = JSON.stringify(msg);
   for (const ws of allSockets.values()) {
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(payload);
     }
   }
+}
+
+function broadcastRoomList(): void {
+  const list = Array.from(rooms.values()).map(serializeRoom);
+  broadcastGlobal({ type: 'room:list', rooms: list });
 }
 
 function broadcastToRoom(room: RoomRecord, msg: Record<string, unknown>, excludeClientId?: string): void {
@@ -154,11 +255,93 @@ async function startServer(): Promise<void> {
 
   // Health & room inspection API
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, activeRooms: rooms.size, connectedPlayers: allSockets.size });
+    res.json({
+      ok: true,
+      brand: 'Wave Run GP',
+      activeRooms: rooms.size,
+      connectedPlayers: allSockets.size,
+      uptimeSec: Math.floor((Date.now() - serverStartMs) / 1000),
+    });
   });
 
   app.get('/api/rooms', (_req, res) => {
     res.json({ rooms: Array.from(rooms.values()).map(serializeRoom) });
+  });
+
+  app.get('/api/announcement', (_req, res) => {
+    res.json({ announcement: activeAnnouncement });
+  });
+
+  // Server-enforced Auth Role check (cryptographically verifies Firebase ID token against Google Auth)
+  app.get('/api/auth/role', async (req, res) => {
+    const token = extractBearerToken(req);
+    if (!token) {
+      res.json({
+        isAdmin: false,
+        role: 'player',
+        email: null,
+        unlocks: [],
+        verifiedByServer: true,
+      });
+      return;
+    }
+    const verified = await verifyFirebaseIdToken(token);
+    if (!verified || !verified.isAdmin) {
+      res.json({
+        isAdmin: false,
+        role: 'player',
+        email: verified?.email ?? null,
+        unlocks: [],
+        verifiedByServer: true,
+      });
+      return;
+    }
+    res.json({
+      isAdmin: true,
+      role: 'admin',
+      email: verified.email,
+      unlocks: ADMIN_UNLOCKS,
+      verifiedByServer: true,
+    });
+  });
+
+  // Protected Server-Side Admin Endpoints (strictly enforced for drchrisfloyd13@gmail.com)
+  app.get('/api/admin/status', requireAdmin, (_req, res) => {
+    res.json({
+      ok: true,
+      adminEmail: ADMIN_EMAIL,
+      activeRooms: Array.from(rooms.values()).map(serializeRoom),
+      connectedPlayers: allSockets.size,
+      announcement: activeAnnouncement,
+      uptimeSec: Math.floor((Date.now() - serverStartMs) / 1000),
+    });
+  });
+
+  app.post('/api/admin/rooms/:roomId/close', requireAdmin, (req, res) => {
+    const roomId = String(req.params.roomId || '');
+    const room = rooms.get(roomId);
+    if (!room) {
+      res.status(404).json({ error: 'Room not found.' });
+      return;
+    }
+    for (const player of room.players.values()) {
+      clientToRoom.delete(player.clientId);
+      if (player.ws.readyState === WebSocket.OPEN) {
+        player.ws.send(JSON.stringify({ type: 'room:updated', room: null }));
+        player.ws.send(JSON.stringify({ type: 'error', message: 'Room was closed by a race administrator.' }));
+      }
+    }
+    rooms.delete(roomId);
+    broadcastRoomList();
+    res.json({ ok: true, closedRoomId: roomId });
+  });
+
+  app.post('/api/admin/announcement', requireAdmin, (req, res) => {
+    const raw = (req.body as { message?: unknown } | undefined)?.message;
+    const text = typeof raw === 'string' ? raw.trim().slice(0, 140) : '';
+    activeAnnouncement = text.length > 0 ? text : null;
+    broadcastGlobal({ type: 'server:announcement', announcement: activeAnnouncement });
+    res.json({ ok: true, announcement: activeAnnouncement });
   });
 
   if (process.env.NODE_ENV === 'production') {
@@ -188,6 +371,7 @@ async function startServer(): Promise<void> {
         type: 'welcome',
         clientId,
         rooms: Array.from(rooms.values()).map(serializeRoom),
+        announcement: activeAnnouncement,
       })
     );
 
@@ -260,6 +444,10 @@ async function startServer(): Promise<void> {
             typeof msg.difficulty === 'string' && VALID_DIFFICULTIES.has(msg.difficulty)
               ? (msg.difficulty as 'rookie' | 'pro' | 'champion')
               : 'pro',
+          engineClass:
+            typeof msg.engineClass === 'string' && VALID_ENGINE_CLASSES.has(msg.engineClass)
+              ? (msg.engineClass as '50cc' | '150cc' | '250cc')
+              : '150cc',
           status: 'lobby',
           maxPlayers: 6,
           fillBots,
@@ -364,6 +552,9 @@ async function startServer(): Promise<void> {
         if (typeof msg.difficulty === 'string' && VALID_DIFFICULTIES.has(msg.difficulty)) {
           room.difficulty = msg.difficulty as 'rookie' | 'pro' | 'champion';
         }
+        if (typeof msg.engineClass === 'string' && VALID_ENGINE_CLASSES.has(msg.engineClass)) {
+          room.engineClass = msg.engineClass as '50cc' | '150cc' | '250cc';
+        }
         broadcastToRoom(room, { type: 'room:updated', room: serializeRoom(room) });
         broadcastRoomList();
         return;
@@ -449,7 +640,7 @@ async function startServer(): Promise<void> {
 
   const PORT = 3000;
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Crestline GP server running on http://0.0.0.0:${PORT}`);
+    console.log(`Wave Run GP server running on http://0.0.0.0:${PORT}`);
   });
 }
 

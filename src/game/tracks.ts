@@ -12,6 +12,9 @@ import imgAmazonRapids from '../assets/images/track_amazon_rapids.jpg';
 import imgVeniceCanals from '../assets/images/track_venice_canals.jpg';
 import imgPrismTideway from '../assets/images/track_prism_tideway.jpg';
 import imgAegeanCaldera from '../assets/images/track_aegean_caldera.jpg';
+import imgKyotoLanterns from '../assets/images/track_kyoto_lanterns.jpg';
+import imgCoralCanyon from '../assets/images/track_coral_canyon.jpg';
+import imgBiolumLagoon from '../assets/images/track_biolum_lagoon.jpg';
 
 export interface CircuitInfo {
   id: CircuitId;
@@ -31,7 +34,13 @@ export const CIRCUITS: CircuitInfo[] = [
     id: 'world-tour',
     name: 'Circuit 2 · World Tour Series',
     subtitle: 'Amazon jungle rapids, Venice twilight canals, Rainbow Road prism water, and Santorini caldera.',
-    badge: 'NEW · 4 Courses',
+    badge: '4 Courses',
+  },
+  {
+    id: 'horizon-frontiers',
+    name: 'Circuit 3 · Horizon Frontiers',
+    subtitle: 'Kyoto paper-lantern harbor, Red Sea sandstone canyon, and midnight bioluminescent coral atoll.',
+    badge: 'NEW · 3 Courses',
   },
 ];
 
@@ -101,6 +110,7 @@ export interface TrackConfig {
   hasDolphins?: boolean;
   hasRain?: boolean;
   rainbowWater?: boolean;
+  biolumWater?: boolean;
   starrySky?: boolean;
   bloomStrength?: number;
   // 4-component Gerstner wave spectrum (shared identically by CPU physics & GPU shader)
@@ -559,6 +569,176 @@ export const TRACKS: TrackConfig[] = [
       { kind: 'cliff', x: 390, z: -190, scale: 2.2, rotation: 2.3, height: 48 },
     ],
   },
+  // =========================================================================
+  // Circuit 3 · Horizon Frontiers (3 Distinct New Courses)
+  // =========================================================================
+  {
+    id: 'kyoto-lanterns',
+    circuit: 'horizon-frontiers',
+    name: 'Kyoto Lantern Bay',
+    region: 'Inland Sea Twilight Harbor',
+    difficulty: 'Intermediate',
+    weather: 'Lantern Dusk Glow',
+    swellLabel: '1.05m Harbor Rollers',
+    laps: 3,
+    description:
+      'Atmospheric Japanese twilight cove framed by floating vermilion torii gates, warm paper lanterns, wooden shrine piers, and rhythmic harbor swells.',
+    imageUrl: imgKyotoLanterns,
+    accentHex: '#f43f5e',
+    parTimeMs: 98000,
+    skyTopHex: 0x1b1a3e,
+    skyHorizonHex: 0xd97757,
+    fogHex: 0x6e4756,
+    fogDensity: 0.00145,
+    sunColorHex: 0xffb38a,
+    sunPosition: [-160, 38, -135],
+    sunIntensity: 1.9,
+    hemiSkyHex: 0xf4a896,
+    hemiGroundHex: 0x19233c,
+    waterDeepHex: 0x0b1f3a,
+    waterShallowHex: 0x26547c,
+    waterFoamHex: 0xffeadb,
+    waves: [
+      { dirX: 0.72, dirZ: 0.69, amplitude: 0.52, wavelength: 31, steepness: 0.35, speed: 1.15 },
+      { dirX: -0.45, dirZ: 0.89, amplitude: 0.31, wavelength: 19, steepness: 0.28, speed: 1.35 },
+      { dirX: 0.88, dirZ: -0.47, amplitude: 0.16, wavelength: 11, steepness: 0.22, speed: 1.65 },
+      { dirX: -0.28, dirZ: -0.96, amplitude: 0.08, wavelength: 7.2, steepness: 0.18, speed: 1.9 },
+    ],
+    controlPoints: [
+      [0, 0],
+      [15, -145],
+      [120, -240],
+      [255, -210],
+      [295, -80],
+      [210, 30],
+      [230, 165],
+      [95, 205],
+      [-20, 125],
+    ],
+    courseWidth: 42,
+    buoyCount: 16,
+    buoyPattern: ['right', 'left', 'right', 'left', 'right', 'right', 'left', 'right', 'left', 'left', 'right', 'left', 'right', 'left', 'right', 'left'],
+    rampIndices: [0.15, 0.48, 0.8],
+    scenery: [
+      { kind: 'island', x: 140, z: -70, scale: 1.45, rotation: 0.6, height: 26 },
+      { kind: 'pier', x: -85, z: -90, scale: 1.5, rotation: 0.1, height: 8 },
+      { kind: 'island', x: 365, z: -150, scale: 2.0, rotation: 1.9, height: 36 },
+      { kind: 'pier', x: 165, z: 100, scale: 1.4, rotation: 1.2, height: 8 },
+      { kind: 'lighthouse', x: 120, z: -45, scale: 1.0, rotation: 0.4, height: 20 },
+    ],
+  },
+  {
+    id: 'sahara-oasis',
+    circuit: 'horizon-frontiers',
+    name: 'Red Sea Coral Canyon',
+    region: 'Crimson Sandstone Gorge',
+    difficulty: 'Expert',
+    weather: 'Warm Canyon Breeze',
+    swellLabel: '1.35m Canyon Surges',
+    laps: 3,
+    description:
+      'Towering terracotta sandstone cliffs carve dramatic S-bends around crystal emerald reef water with high-speed canyon funnels and triple kicker ramps.',
+    imageUrl: imgCoralCanyon,
+    accentHex: '#f97316',
+    parTimeMs: 104000,
+    skyTopHex: 0x1674a8,
+    skyHorizonHex: 0xe6b88a,
+    fogHex: 0xd9a87c,
+    fogDensity: 0.00135,
+    sunColorHex: 0xffe4b5,
+    sunPosition: [155, 110, -75],
+    sunIntensity: 2.1,
+    hemiSkyHex: 0xf7d8b5,
+    hemiGroundHex: 0x5c3621,
+    waterDeepHex: 0x055b66,
+    waterShallowHex: 0x18b7a7,
+    waterFoamHex: 0xebfcf8,
+    waves: [
+      { dirX: 0.89, dirZ: 0.45, amplitude: 0.64, wavelength: 29, steepness: 0.4, speed: 1.28 },
+      { dirX: -0.52, dirZ: 0.85, amplitude: 0.38, wavelength: 18, steepness: 0.33, speed: 1.48 },
+      { dirX: 0.38, dirZ: -0.92, amplitude: 0.19, wavelength: 11, steepness: 0.26, speed: 1.78 },
+      { dirX: -0.84, dirZ: -0.54, amplitude: 0.1, wavelength: 6.8, steepness: 0.21, speed: 2.0 },
+    ],
+    controlPoints: [
+      [0, 0],
+      [-35, -150],
+      [60, -275],
+      [210, -255],
+      [295, -135],
+      [185, -35],
+      [275, 105],
+      [155, 220],
+      [20, 155],
+    ],
+    courseWidth: 38,
+    buoyCount: 18,
+    buoyPattern: ['left', 'right', 'right', 'left', 'right', 'left', 'left', 'right', 'left', 'right', 'right', 'left', 'right', 'left', 'left', 'right', 'left', 'right'],
+    rampIndices: [0.18, 0.52, 0.83],
+    scenery: [
+      { kind: 'cliff', x: 110, z: -120, scale: 1.8, rotation: 0.3, height: 44 },
+      { kind: 'cliff', x: -130, z: -140, scale: 2.2, rotation: 1.1, height: 52 },
+      { kind: 'seastack', x: 140, z: 55, scale: 1.5, rotation: 2.0, height: 34 },
+      { kind: 'cliff', x: 375, z: -90, scale: 2.1, rotation: 2.7, height: 48 },
+      { kind: 'cliff', x: 345, z: 185, scale: 1.9, rotation: 0.8, height: 42 },
+    ],
+  },
+  {
+    id: 'biolum-lagoon',
+    circuit: 'horizon-frontiers',
+    name: 'Bioluminescent Trench',
+    region: 'Midnight Coral Atoll',
+    difficulty: 'Master',
+    weather: 'Starlit Bioluminescence',
+    swellLabel: '1.50m Luminous Swells',
+    laps: 3,
+    description:
+      'Moonlit tropical trench where rolling ocean swells shimmer softly with cyan and violet bioluminescent plankton beneath natural coral arches and 4 mega-ramps.',
+    imageUrl: imgBiolumLagoon,
+    accentHex: '#22d3ee',
+    parTimeMs: 108000,
+    skyTopHex: 0x050818,
+    skyHorizonHex: 0x102847,
+    fogHex: 0x0b1f38,
+    fogDensity: 0.0012,
+    sunColorHex: 0x93c5fd,
+    sunPosition: [120, 95, -140],
+    sunIntensity: 1.75,
+    hemiSkyHex: 0x7dd3fc,
+    hemiGroundHex: 0x0c2440,
+    waterDeepHex: 0x04152b,
+    waterShallowHex: 0x0d7c8a,
+    waterFoamHex: 0x67e8f9,
+    biolumWater: true,
+    starrySky: true,
+    bloomStrength: 0.24,
+    waves: [
+      { dirX: 0.76, dirZ: 0.65, amplitude: 0.7, wavelength: 32, steepness: 0.42, speed: 1.32 },
+      { dirX: -0.61, dirZ: 0.79, amplitude: 0.42, wavelength: 20, steepness: 0.35, speed: 1.52 },
+      { dirX: 0.49, dirZ: -0.87, amplitude: 0.2, wavelength: 12, steepness: 0.28, speed: 1.82 },
+      { dirX: -0.9, dirZ: -0.43, amplitude: 0.11, wavelength: 7.4, steepness: 0.22, speed: 2.05 },
+    ],
+    controlPoints: [
+      [0, 0],
+      [10, -165],
+      [135, -275],
+      [290, -210],
+      [325, -55],
+      [215, 55],
+      [265, 195],
+      [115, 255],
+      [-35, 165],
+    ],
+    courseWidth: 44,
+    buoyCount: 18,
+    buoyPattern: ['right', 'left', 'right', 'right', 'left', 'left', 'right', 'left', 'right', 'left', 'right', 'right', 'left', 'right', 'left', 'left', 'right', 'left'],
+    rampIndices: [0.13, 0.38, 0.64, 0.87],
+    scenery: [
+      { kind: 'seastack', x: 145, z: -90, scale: 1.7, rotation: 0.5, height: 34 },
+      { kind: 'seastack', x: -120, z: -155, scale: 2.0, rotation: 1.6, height: 40 },
+      { kind: 'island', x: 385, z: -175, scale: 1.9, rotation: 2.4, height: 36 },
+      { kind: 'seastack', x: 135, z: 140, scale: 1.6, rotation: 0.9, height: 30 },
+    ],
+  },
 ];
 
 export function getTrackById(id: TrackId): TrackConfig {
@@ -704,5 +884,63 @@ export function buildTrackData(track: TrackConfig): BuiltTrackGeometry {
     ramps,
     startPos: { x: start.x, z: start.z, yaw: startYaw },
     bounds: { minX: minX - 40, maxX: maxX + 40, minZ: minZ - 40, maxZ: maxZ + 40 },
+  };
+}
+
+/**
+ * Builds an open-water Freestyle Stunt Arena geometry with 10 varied kickers,
+ * mega-ramps, and slalom practice buoys centered around (0, 0) with no lap timer.
+ */
+export function buildFreestyleTrackData(): BuiltTrackGeometry {
+  const sampleCount = 120;
+  const arenaR = 135;
+  const samples: BuiltTrackGeometry['samples'] = [];
+  for (let i = 0; i < sampleCount; i++) {
+    const t = i / sampleCount;
+    const a = t * Math.PI * 2;
+    samples.push({
+      x: Math.cos(a) * arenaR,
+      z: Math.sin(a) * arenaR,
+      dx: -Math.sin(a),
+      dz: Math.cos(a),
+      t,
+    });
+  }
+
+  // 10 varied jump ramps arranged for easy back-to-back trick lines
+  const ramps: RampDef[] = [
+    // Twin straight-ahead launch kickers right in front of spawn
+    { x: 0, z: -48, yaw: Math.PI, width: 12, length: 15, height: 3.6 },
+    { x: 0, z: -108, yaw: Math.PI, width: 14, length: 18, height: 4.5 },
+    // Outer ring mega ramps facing inward & tangential
+    { x: 68, z: -55, yaw: -Math.PI * 0.72, width: 11, length: 16, height: 3.8 },
+    { x: -68, z: -55, yaw: Math.PI * 0.72, width: 11, length: 16, height: 3.8 },
+    { x: 88, z: 22, yaw: -Math.PI * 0.38, width: 12, length: 17, height: 4.2 },
+    { x: -88, z: 22, yaw: Math.PI * 0.38, width: 12, length: 17, height: 4.2 },
+    { x: 52, z: 86, yaw: -0.25, width: 11, length: 15, height: 3.5 },
+    { x: -52, z: 86, yaw: 0.25, width: 11, length: 15, height: 3.5 },
+    // Center duel opposing kickers
+    { x: 34, z: 0, yaw: Math.PI * 0.5, width: 10, length: 14, height: 3.2 },
+    { x: -34, z: 0, yaw: -Math.PI * 0.5, width: 10, length: 14, height: 3.2 },
+  ];
+
+  // Practice slalom line along east side
+  const buoys: BuoyDef[] = [
+    { index: 0, t: 0.1, x: 42, z: -85, dirX: 0, dirZ: -1, side: 'right' },
+    { index: 1, t: 0.2, x: 54, z: -40, dirX: 0, dirZ: -1, side: 'left' },
+    { index: 2, t: 0.3, x: 42, z: 5, dirX: 0, dirZ: -1, side: 'right' },
+    { index: 3, t: 0.4, x: 54, z: 50, dirX: 0, dirZ: -1, side: 'left' },
+    { index: 4, t: 0.5, x: -42, z: -85, dirX: 0, dirZ: -1, side: 'left' },
+    { index: 5, t: 0.6, x: -54, z: -40, dirX: 0, dirZ: -1, side: 'right' },
+    { index: 6, t: 0.7, x: -42, z: 5, dirX: 0, dirZ: -1, side: 'left' },
+    { index: 7, t: 0.8, x: -54, z: 50, dirX: 0, dirZ: -1, side: 'right' },
+  ];
+
+  return {
+    samples,
+    buoys,
+    ramps,
+    startPos: { x: 0, z: 18, yaw: Math.PI },
+    bounds: { minX: -175, maxX: 175, minZ: -175, maxZ: 175 },
   };
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
+import { Megaphone, Settings, Shield } from 'lucide-react';
 import {
   auth,
   createTournament,
@@ -22,26 +23,36 @@ import {
   loadGhostReplay,
   loadLocalCraft,
   loadLocalDifficulty,
+  loadLocalEngineClass,
   loadLocalRacerName,
   loadLocalRecords,
+  loadPlayerOptions,
   saveGhostReplay,
   saveLocalCraft,
   saveLocalDifficulty,
+  saveLocalEngineClass,
   saveLocalRacerName,
   saveLocalRecord,
+  savePlayerOptions,
 } from './services/localRecords';
+import { DEFAULT_ADMIN_STATUS, fetchVerifiedAdminRole } from './services/adminService';
 import { MultiplayerClient, type MultiplayerConnectionStatus } from './services/multiplayerClient';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { TracksView } from './components/TracksView';
+import { FreestyleView } from './components/FreestyleView';
 import { GarageView } from './components/GarageView';
 import { MultiplayerView } from './components/MultiplayerView';
 import { TournamentsView } from './components/TournamentsView';
 import { RecordsView } from './components/RecordsView';
 import { RaceViewport } from './components/RaceViewport';
+import { OptionsModal } from './components/OptionsModal';
 import type {
   ActiveTab,
+  AdminRoleStatus,
+  EngineClassId,
   GhostSample,
   MultiplayerRoomSummary,
+  PlayerOptions,
   PlayerProfile,
   RaceDifficulty,
   RaceFinishEntry,
@@ -58,6 +69,7 @@ interface ActiveRaceSession {
   trackId: TrackId;
   mode: RaceMode;
   difficulty: RaceDifficulty;
+  engineClass: EngineClassId;
   lapsOverride?: number;
   fillBots: boolean;
   waveEpochOffsetSec?: number;
@@ -66,6 +78,7 @@ interface ActiveRaceSession {
 
 const NAV_ITEMS: { id: ActiveTab; label: string }[] = [
   { id: 'tracks', label: 'Tracks' },
+  { id: 'freestyle', label: 'Freestyle' },
   { id: 'multiplayer', label: 'Multiplayer' },
   { id: 'tournaments', label: 'Tournaments' },
   { id: 'garage', label: 'Garage' },
@@ -74,19 +87,36 @@ const NAV_ITEMS: { id: ActiveTab; label: string }[] = [
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('tracks');
+  const [optionsOpen, setOptionsOpen] = useState(false);
 
-  // Auth & Profile
+  // Auth, Profile & Server-Verified Admin Role
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
+  const [adminStatus, setAdminStatus] = useState<AdminRoleStatus>(DEFAULT_ADMIN_STATUS);
   const [racerName, setRacerName] = useState<string>(() => loadLocalRacerName());
   const [craft, setCraft] = useState<WatercraftConfig>(() => loadLocalCraft());
   const [difficulty, setDifficulty] = useState<RaceDifficulty>(() => loadLocalDifficulty());
+  const [engineClass, setEngineClass] = useState<EngineClassId>(() => loadLocalEngineClass());
+  const [playerOptions, setPlayerOptions] = useState<PlayerOptions>(() => loadPlayerOptions());
   const [authError, setAuthError] = useState<string | null>(null);
+  const [announcement, setAnnouncement] = useState<string | null>(null);
+
+  const isVerifiedAdmin = Boolean(adminStatus.isAdmin && adminStatus.verifiedByServer && user);
 
   const handleChangeDifficulty = (next: RaceDifficulty) => {
     setDifficulty(next);
     saveLocalDifficulty(next);
+  };
+
+  const handleChangeEngineClass = (next: EngineClassId) => {
+    setEngineClass(next);
+    saveLocalEngineClass(next);
+  };
+
+  const handleChangePlayerOptions = (next: PlayerOptions) => {
+    setPlayerOptions(next);
+    savePlayerOptions(next);
   };
 
   // Records & Tournaments
@@ -147,14 +177,20 @@ export default function App() {
     }
   }, []);
 
-  // Auth Readiness Gate
+  // Auth Readiness Gate + Authoritative Server Admin Role Verification
   useEffect(() => {
+    let active = true;
     const unsub = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
+      void fetchVerifiedAdminRole(nextUser).then((role) => {
+        if (active) setAdminStatus(role);
+      });
+
       if (nextUser) {
         void loadOrCreateProfile(nextUser, loadLocalCraft())
           .then((prof) => {
+            if (!active) return;
             setProfile(prof);
             setRacerName(prof.racerName);
             setCraft(prof.craft);
@@ -168,7 +204,28 @@ export default function App() {
         setProfile(null);
       }
     });
-    return unsub;
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  // Fetch initial server announcement if present
+  useEffect(() => {
+    let mounted = true;
+    void fetch('/api/announcement')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { announcement?: string | null } | null) => {
+        if (mounted && data && typeof data.announcement === 'string') {
+          setAnnouncement(data.announcement);
+        }
+      })
+      .catch(() => {
+        // Ignore offline server
+      });
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   // Load public leaderboards & tournaments once auth gate resolves
@@ -199,6 +256,7 @@ export default function App() {
           trackId: room.trackId,
           mode: 'multiplayer',
           difficulty: room.difficulty ?? 'pro',
+          engineClass: room.engineClass ?? '150cc',
           lapsOverride: room.laps,
           fillBots: room.fillBots,
           waveEpochOffsetSec,
@@ -206,6 +264,9 @@ export default function App() {
       },
       onRaceSnapshot: (racers) => {
         remoteRacersRef.current = racers;
+      },
+      onAnnouncement: (msg) => {
+        setAnnouncement(msg);
       },
       onError: (message) => {
         setMpError(message);
@@ -235,7 +296,7 @@ export default function App() {
 
   const handleSaveGarage = async (nextName: string, nextCraft: WatercraftConfig) => {
     const cleanName = sanitizeRacerName(nextName);
-    const cleanCraft = sanitizeCraft(nextCraft);
+    const cleanCraft = sanitizeCraft(nextCraft, isVerifiedAdmin);
     setRacerName(cleanName);
     setCraft(cleanCraft);
     saveLocalRacerName(cleanName);
@@ -256,7 +317,20 @@ export default function App() {
       trackId,
       mode,
       difficulty,
+      engineClass,
       fillBots: mode === 'race',
+    });
+  };
+
+  const handleStartFreestyle = (trackId: TrackId) => {
+    remoteRacersRef.current = [];
+    setRaceSession({
+      key: Date.now(),
+      trackId,
+      mode: 'freestyle',
+      difficulty,
+      engineClass,
+      fillBots: false,
     });
   };
 
@@ -267,6 +341,7 @@ export default function App() {
       trackId,
       mode: 'tournament',
       difficulty,
+      engineClass,
       fillBots: true,
       tournament,
     });
@@ -274,7 +349,7 @@ export default function App() {
 
   const handleRaceFinished = useCallback(
     async (results: RaceFinishEntry[], recordedGhost: GhostSample[]): Promise<{ newRecord: boolean }> => {
-      if (!raceSession) return { newRecord: false };
+      if (!raceSession || raceSession.mode === 'freestyle') return { newRecord: false };
       const localRes = results.find((r) => r.isLocal);
       if (!localRes) return { newRecord: false };
 
@@ -346,7 +421,7 @@ export default function App() {
   );
 
   const activePersonalBestMs = useMemo(() => {
-    if (!raceSession) return null;
+    if (!raceSession || raceSession.mode === 'freestyle') return null;
     const modeKey = raceSession.mode === 'time_trial' ? 'time_trial' : 'race';
     const match = mergedRecords.find(
       (r) => r.trackId === raceSession.trackId && r.uid === localUserId && r.mode === modeKey
@@ -361,24 +436,30 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <div className="min-h-screen bg-[#09131c] text-slate-100 flex flex-col">
-        {/* Strict 3-Zone Top Bar Contract */}
+      <div className="min-h-screen bg-[#09131c] text-slate-100 flex flex-col overflow-x-hidden">
+        {/* Top Bar */}
         <header className="sticky top-0 z-30 bg-[#09131c]/98 backdrop-blur-md border-b border-white/10 shadow-sm shadow-black/40">
-          <div className="max-w-7xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-8">
-            {/* Zone 1: Single-element Brand Wordmark */}
+          <div className="max-w-7xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-4 sm:gap-6">
+            {/* Zone 1: Brand Wordmark */}
             <button
               type="button"
               onClick={() => {
                 setRaceSession(null);
                 setActiveTab('tracks');
               }}
-              className="font-display text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
+              className="font-display text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2"
             >
-              Crestline GP
+              <span>Wave Run GP</span>
+              {isVerifiedAdmin && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[10px] font-semibold">
+                  <Shield className="w-3 h-3" />
+                  <span>Admin</span>
+                </span>
+              )}
             </button>
 
-            {/* Zone 2: 5 Clean Single-Line Nav Links */}
-            <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
+            {/* Zone 2: 6 Clean Single-Line Nav Links */}
+            <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
               {NAV_ITEMS.map((item) => {
                 const active = activeTab === item.id;
                 return (
@@ -401,14 +482,24 @@ export default function App() {
               })}
             </nav>
 
-            {/* Zone 3: 1 Primary Action */}
-            <div className="shrink-0">
+            {/* Zone 3: Options + Auth */}
+            <div className="shrink-0 flex items-center gap-2">
+              <button
+                type="button"
+                aria-label="Open Options"
+                data-testid="open-options-btn"
+                onClick={() => setOptionsOpen(true)}
+                className="p-2 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-white/10 text-slate-200 transition-colors cursor-pointer"
+                title="Options & Controls"
+              >
+                <Settings className="w-4 h-4" />
+              </button>
               {user ? (
                 <button
                   type="button"
                   onClick={() => void handleSignOut()}
                   title="Sign out"
-                  className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {racerName} · Sign out
                 </button>
@@ -416,7 +507,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void handleSignIn()}
-                  className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Sign in with Google
                 </button>
@@ -446,6 +537,24 @@ export default function App() {
           </div>
         </header>
 
+        {announcement && (
+          <div className="bg-amber-500/15 border-b border-amber-400/30">
+            <div className="max-w-7xl mx-auto px-5 sm:px-8 py-2 flex items-center justify-between gap-3 text-xs text-amber-200">
+              <div className="flex items-center gap-2">
+                <Megaphone className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>{announcement}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAnnouncement(null)}
+                className="text-amber-300/80 hover:text-white text-[11px] cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
         {authError && (
           <div className="max-w-7xl mx-auto w-full px-5 sm:px-8 pt-4">
             <div className="bg-red-950/60 border border-red-400/30 rounded-lg px-4 py-2.5 text-xs text-red-200 flex items-center justify-between">
@@ -468,10 +577,25 @@ export default function App() {
               craft={craft}
               racerName={racerName}
               difficulty={difficulty}
+              engineClass={engineClass}
               onChangeDifficulty={handleChangeDifficulty}
+              onChangeEngineClass={handleChangeEngineClass}
               records={mergedRecords}
               localUserId={localUserId}
               onStartRace={handleStartSoloRace}
+              onOpenGarage={() => setActiveTab('garage')}
+            />
+          )}
+
+          {activeTab === 'freestyle' && (
+            <FreestyleView
+              craft={craft}
+              racerName={racerName}
+              difficulty={difficulty}
+              engineClass={engineClass}
+              onChangeDifficulty={handleChangeDifficulty}
+              onChangeEngineClass={handleChangeEngineClass}
+              onStartFreestyle={handleStartFreestyle}
               onOpenGarage={() => setActiveTab('garage')}
             />
           )}
@@ -485,6 +609,7 @@ export default function App() {
               currentRoom={currentRoom}
               errorMsg={mpError}
               defaultDifficulty={difficulty}
+              defaultEngineClass={engineClass}
               onRetryConnect={() => mpClientRef.current?.retry()}
               onPlaySolo={() => setActiveTab('tracks')}
               onCreateRoom={(params) =>
@@ -549,6 +674,7 @@ export default function App() {
               craft={craft}
               racerName={racerName}
               signedIn={Boolean(user)}
+              isAdmin={isVerifiedAdmin}
               onSave={handleSaveGarage}
             />
           )}
@@ -565,18 +691,24 @@ export default function App() {
 
         <footer className="border-t border-white/10 py-6 mt-8">
           <div className="max-w-7xl mx-auto px-5 sm:px-8 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
-            <span>Crestline GP · Coastal Jet Ski Racing</span>
-            <span>Keyboard: WASD/Arrows · Space Boost/Stunt · Shift Tuck · C Cam | Controller: L-Stick · RT Gas · LT Brake · RB/X Boost</span>
+            <span>Wave Run GP · Coastal &amp; Freestyle Jet Ski Racing</span>
+            <span>
+              Keyboard: {playerOptions.controlScheme === 'left-handed' ? 'IJKL' : 'WASD'}/Arrows · Space Boost/Stunt · Shift Tuck · C Cam | Controller: L-Stick · RT Gas · LT Brake · RB/X Boost
+            </span>
           </div>
         </footer>
 
-        {/* Full-Viewport 3D Race Engine Overlay */}
+        {/* Full-Viewport 3D Race / Freestyle Engine Overlay */}
         {raceSession && (
           <RaceViewport
             key={raceSession.key}
             trackId={raceSession.trackId}
             mode={raceSession.mode}
             difficulty={raceSession.difficulty}
+            engineClass={raceSession.engineClass}
+            playerOptions={playerOptions}
+            onUpdateOptions={handleChangePlayerOptions}
+            onOpenOptions={() => setOptionsOpen(true)}
             lapsOverride={raceSession.lapsOverride}
             tournamentTitle={raceSession.tournament?.title}
             localPlayerId={mpClientId ?? localUserId}
@@ -599,6 +731,16 @@ export default function App() {
             onExit={() => setRaceSession(null)}
           />
         )}
+
+        {/* Player Options & Verified Admin Controls Modal */}
+        <OptionsModal
+          open={optionsOpen}
+          options={playerOptions}
+          onChange={handleChangePlayerOptions}
+          onClose={() => setOptionsOpen(false)}
+          adminStatus={adminStatus}
+          user={user}
+        />
       </div>
     </ErrorBoundary>
   );

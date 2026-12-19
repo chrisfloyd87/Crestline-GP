@@ -212,7 +212,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
               <Trophy className="w-8 h-8 text-amber-400 mx-auto" />
               <div className="text-sm font-semibold text-white">No online tournaments yet</div>
               <p className="text-xs text-slate-400">
-                Sign in with Google and launch the first Crestline GP online tournament cup.
+                Sign in with Google and launch the first Wave Run GP online tournament cup.
               </p>
             </div>
           ) : (

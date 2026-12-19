@@ -163,7 +163,7 @@ function makeCanvasTexture(
 const DISPLAY_FONT = '"Oxanium", "Arial Black", "Helvetica Neue", sans-serif';
 
 const SPONSORS: { name: string; bg: string; fg: string }[] = [
-  { name: 'CRESTLINE GP', bg: '#0f172a', fg: '#f59e0b' },
+  { name: 'WAVE RUN GP', bg: '#0f172a', fg: '#f59e0b' },
   { name: 'AQUAJET', bg: '#0ea5e9', fg: '#ffffff' },
   { name: 'RIPTIDE COLA', bg: '#dc2626', fg: '#fef3c7' },
   { name: 'NAUTIX', bg: '#f8fafc', fg: '#0f172a' },
@@ -231,7 +231,7 @@ function createWaveRideMaterial(u: WaveUniforms, params: THREE.MeshLambertMateri
       `
     );
   };
-  mat.customProgramCacheKey = () => 'crestline-wave-ride-v1';
+  mat.customProgramCacheKey = () => 'waverun-wave-ride-v1';
   return mat;
 }
 
@@ -292,7 +292,7 @@ function createCrowdMaterial(u: WaveUniforms, cu: CrowdUniforms): THREE.MeshLamb
       `
     );
   };
-  mat.customProgramCacheKey = () => 'crestline-crowd-v1';
+  mat.customProgramCacheKey = () => 'waverun-crowd-v1';
   return mat;
 }
 
@@ -317,7 +317,7 @@ function createFlagMaterial(u: WaveUniforms): THREE.MeshLambertMaterial {
       `
     );
   };
-  mat.customProgramCacheKey = () => 'crestline-flag-v1';
+  mat.customProgramCacheKey = () => 'waverun-flag-v1';
   return mat;
 }
 
@@ -336,7 +336,7 @@ function createGullMaterial(u: WaveUniforms): THREE.MeshLambertMaterial {
       `
     );
   };
-  mat.customProgramCacheKey = () => 'crestline-gull-v1';
+  mat.customProgramCacheKey = () => 'waverun-gull-v1';
   return mat;
 }
 
@@ -1401,7 +1401,7 @@ export function buildRaceDayDecor(opts: RaceDayDecorOptions): RaceDayDecor {
         ctx.font = `bold 120px ${DISPLAY_FONT}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText('CRESTLINE GP', 512, 132, 980);
+        ctx.fillText('WAVE RUN GP', 512, 132, 980);
       },
       maxAnisotropy
     );

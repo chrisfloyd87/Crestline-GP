@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Gauge, Play, Sparkles, Timer, Trophy, Waves } from 'lucide-react';
+import { Gauge, Play, Sparkles, Timer, Trophy, Waves, Zap } from 'lucide-react';
 import { CIRCUITS, TRACKS, type TrackConfig } from '../game/tracks';
 import {
   DIFFICULTY_PRESETS,
+  ENGINE_CLASS_PRESETS,
   formatRaceTime,
   HULL_SPECS,
   type CircuitId,
+  type EngineClassId,
   type RaceDifficulty,
   type TrackId,
   type TrackRecord,
@@ -80,7 +82,9 @@ interface TracksViewProps {
   craft: WatercraftConfig;
   racerName: string;
   difficulty: RaceDifficulty;
+  engineClass: EngineClassId;
   onChangeDifficulty: (diff: RaceDifficulty) => void;
+  onChangeEngineClass: (cc: EngineClassId) => void;
   records: TrackRecord[];
   localUserId: string;
   onStartRace: (trackId: TrackId, mode: 'race' | 'time_trial') => void;
@@ -88,12 +92,15 @@ interface TracksViewProps {
 }
 
 const DIFFICULTY_ORDER: RaceDifficulty[] = ['rookie', 'pro', 'champion'];
+const ENGINE_CLASS_ORDER: EngineClassId[] = ['50cc', '150cc', '250cc'];
 
 export const TracksView: React.FC<TracksViewProps> = ({
   craft,
   racerName,
   difficulty,
+  engineClass,
   onChangeDifficulty,
+  onChangeEngineClass,
   records,
   localUserId,
   onStartRace,
@@ -121,39 +128,47 @@ export const TracksView: React.FC<TracksViewProps> = ({
 
   const featuredStats = getTrackStats(featured.id);
   const diffPreset = DIFFICULTY_PRESETS[difficulty];
+  const ccPreset = ENGINE_CLASS_PRESETS[engineClass];
 
   return (
     <div className="space-y-10">
-      {/* Circuit Switcher Bar (Circuit 1 · Pacific Cup & Circuit 2 · World Tour Series) */}
-      <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      {/* 3-Circuit Switcher Bar (Pacific Cup, World Tour Series, Horizon Frontiers) */}
+      <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {CIRCUITS.map((circ) => {
           const active = circ.id === selectedCircuit;
-          const isNew = circ.id === 'world-tour';
+          const isNew = circ.id === 'horizon-frontiers';
+          const isWorld = circ.id === 'world-tour';
           return (
             <button
               key={circ.id}
               type="button"
               onClick={() => handleSelectCircuit(circ.id)}
-              className={`text-left rounded-xl p-4 sm:p-5 border transition-all cursor-pointer flex items-start justify-between gap-4 ${
+              className={`text-left rounded-xl p-4 sm:p-5 border transition-all cursor-pointer flex items-start justify-between gap-3 ${
                 active
                   ? isNew
-                    ? 'bg-gradient-to-r from-[#13253a] via-[#1b1f3b] to-[#13253a] border-fuchsia-400/80 ring-1 ring-fuchsia-400/35'
-                    : 'bg-[#0f1e2c] border-cyan-400 ring-1 ring-cyan-400/35'
+                    ? 'bg-gradient-to-r from-[#13253a] via-[#17283c] to-[#112031] border-amber-400/80 ring-1 ring-amber-400/35'
+                    : isWorld
+                      ? 'bg-gradient-to-r from-[#13253a] via-[#1b1f3b] to-[#13253a] border-fuchsia-400/80 ring-1 ring-fuchsia-400/35'
+                      : 'bg-[#0f1e2c] border-cyan-400 ring-1 ring-cyan-400/35'
                   : 'bg-[#0c1824] border-white/10 hover:border-white/25'
               }`}
             >
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <span className="font-display text-lg font-bold text-white">{circ.name}</span>
-                  {isNew && <Sparkles className="w-4 h-4 text-fuchsia-400 shrink-0" />}
+              <div className="space-y-1 min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-display text-base sm:text-lg font-bold text-white leading-tight">
+                    {circ.name}
+                  </span>
+                  {isNew && <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />}
                 </div>
                 <p className="text-xs text-slate-400 leading-relaxed">{circ.subtitle}</p>
               </div>
               <span
-                className={`px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold whitespace-nowrap shrink-0 ${
                   isNew
-                    ? 'bg-fuchsia-500/20 text-fuchsia-300 border border-fuchsia-400/35'
-                    : 'bg-cyan-500/15 text-cyan-300 border border-cyan-400/30'
+                    ? 'bg-amber-500/20 text-amber-300 border border-amber-400/35'
+                    : isWorld
+                      ? 'bg-fuchsia-500/20 text-fuchsia-300 border border-fuchsia-400/35'
+                      : 'bg-cyan-500/15 text-cyan-300 border border-cyan-400/30'
                 }`}
               >
                 {circ.badge}
@@ -189,7 +204,7 @@ export const TracksView: React.FC<TracksViewProps> = ({
           </div>
         </div>
 
-        {/* Right Launch, Difficulty & Course Timing Panel */}
+        {/* Right Launch, Engine CC, Difficulty & Course Timing Panel */}
         <div className="lg:col-span-5 bg-[#0f1e2c] border border-white/10 rounded-xl p-6 sm:p-7 flex flex-col justify-between gap-5">
           <div className="space-y-4">
             <div>
@@ -217,8 +232,44 @@ export const TracksView: React.FC<TracksViewProps> = ({
               </div>
             </div>
 
+            {/* Engine CC Class Selector (50cc / 150cc / 250cc) */}
+            <div className="border-t border-white/10 pt-3.5 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-300 flex items-center gap-1.5">
+                  <Zap className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Engine Class</span>
+                </span>
+                <span className="text-[11px] text-slate-400">{ccPreset.tagline}</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5 bg-[#09131c] p-1 rounded-lg border border-white/10" role="group" aria-label="Engine Class">
+                {ENGINE_CLASS_ORDER.map((cc) => {
+                  const preset = ENGINE_CLASS_PRESETS[cc];
+                  const active = engineClass === cc;
+                  return (
+                    <button
+                      key={cc}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => onChangeEngineClass(cc)}
+                      className={`py-1.5 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                        active
+                          ? cc === '250cc'
+                            ? 'bg-fuchsia-500 text-slate-950'
+                            : cc === '150cc'
+                              ? 'bg-cyan-500 text-slate-950'
+                              : 'bg-emerald-500 text-slate-950'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Adjustable Race Difficulty Selector (applies to every course) */}
-            <div className="border-t border-white/10 pt-4 space-y-2">
+            <div className="border-t border-white/10 pt-3.5 space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium text-slate-300 flex items-center gap-1.5">
                   <Gauge className="w-3.5 h-3.5 text-cyan-400" />
@@ -226,7 +277,7 @@ export const TracksView: React.FC<TracksViewProps> = ({
                 </span>
                 <span className="text-[11px] text-slate-400">{diffPreset.tagline}</span>
               </div>
-              <div className="grid grid-cols-3 gap-1.5 bg-[#09131c] p-1 rounded-lg border border-white/10">
+              <div className="grid grid-cols-3 gap-1.5 bg-[#09131c] p-1 rounded-lg border border-white/10" role="group" aria-label="Race Difficulty">
                 {DIFFICULTY_ORDER.map((id) => {
                   const p = DIFFICULTY_PRESETS[id];
                   const active = difficulty === id;
@@ -234,6 +285,7 @@ export const TracksView: React.FC<TracksViewProps> = ({
                     <button
                       key={id}
                       type="button"
+                      aria-pressed={active}
                       onClick={() => onChangeDifficulty(id)}
                       className={`py-1.5 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                         active
@@ -252,14 +304,14 @@ export const TracksView: React.FC<TracksViewProps> = ({
               </div>
             </div>
 
-            <div className="border-t border-white/10 pt-4 grid grid-cols-2 gap-4">
+            <div className="border-t border-white/10 pt-3.5 grid grid-cols-2 gap-4">
               <div>
                 <div className="text-xs text-slate-400">Track Record</div>
                 <div className={`font-mono text-lg font-bold tabular-nums mt-1 ${featuredStats.topGlobal ? 'text-amber-400' : 'text-slate-300'}`}>
                   {featuredStats.topGlobal ? formatRaceTime(featuredStats.topGlobal.totalTimeMs) : '--:--.---'}
                 </div>
                 <div className="text-xs text-slate-400 mt-0.5 truncate">
-                  {featuredStats.topGlobal ? featuredStats.topGlobal.racerName : `Par Target ${formatRaceTime(featured.parTimeMs)}`}
+                  {featuredStats.topGlobal ? featuredStats.topGlobal.racerName : 'No record posted yet'}
                 </div>
               </div>
               <div>
@@ -273,25 +325,28 @@ export const TracksView: React.FC<TracksViewProps> = ({
               </div>
             </div>
 
-            <div className="border-t border-white/10 pt-3.5 text-xs text-slate-400 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <div className="border-t border-white/10 pt-3 text-xs text-slate-400 flex flex-wrap items-center gap-x-3 gap-y-1">
               <span>{featured.laps} Laps</span>
               <span aria-hidden="true">·</span>
               <span>{featured.buoyCount} Slalom Buoys</span>
               <span aria-hidden="true">·</span>
               <span>{featured.rampIndices.length} Jump Ramps</span>
               <span aria-hidden="true">·</span>
-              <span>{featured.weather}</span>
+              <span>
+                Par <strong className="font-mono text-slate-200" data-testid="featured-par-target">{formatRaceTime(featured.parTimeMs)}</strong>
+              </span>
             </div>
           </div>
 
           <div className="space-y-2.5">
             <button
               type="button"
+              data-testid="start-race-btn"
               onClick={() => onStartRace(featured.id, 'race')}
               className="w-full py-3 px-5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
             >
               <Play className="w-4 h-4 fill-current" />
-              <span>Start {diffPreset.label} Race</span>
+              <span>Start {engineClass} {diffPreset.label} Race</span>
             </button>
             <button
               type="button"
@@ -299,13 +354,13 @@ export const TracksView: React.FC<TracksViewProps> = ({
               className="w-full py-2.5 px-5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-medium text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
             >
               <Timer className="w-4 h-4 text-cyan-400" />
-              <span>Launch Time Trial & Ghost</span>
+              <span>Launch Time Trial &amp; Ghost</span>
             </button>
           </div>
         </div>
       </section>
 
-      {/* Active Circuit 4-Course Selector Grid */}
+      {/* Active Circuit Course Selector Grid */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="font-display text-2xl font-bold text-white">{activeCircuitInfo.name}</h2>

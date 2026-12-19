@@ -1,8 +1,80 @@
 rules_version = '2';
 
+// ===============================================================
+// Assumed Data Model — Wave Run GP
+// ===============================================================
+//
+// Access Roles:
+//   - Public / Unauthenticated: Read-only access to public records,
+//     tournaments, and tournament entries (where isPublic == true).
+//   - Verified Racer (isVerified()): Owner-scoped create/update on
+//     own profile, records, hosted tournaments, and tournament entries.
+//   - Admin (isAdmin()): Verified bootstrap administrator
+//     (request.auth.token.email == 'drchrisfloyd13@gmail.com') with
+//     moderation permissions to read/update profiles, delete records,
+//     and read/manage/delete tournaments and their entries.
+//
+// Collection: /profiles/{uid}
+// Document ID: User UID (^[a-zA-Z0-9_\-]+$, 1..128)
+// Fields:
+//   - uid: string (required, immutable, == document ID)
+//   - racerName: string (required, 2..24 chars)
+//   - craft: map (required, exact keys: hullId, primaryColor, accentColor,
+//       trimColor, decalStyle, numberPlate [1..99], engineTune [1..5],
+//       handlingTune [1..5], stabilityTune [1..5])
+//   - totalRaces: number (required, 0..100000)
+//   - totalWins: number (required, 0..100000)
+//   - createdAt: timestamp (required, immutable, == request.time on create)
+//   - updatedAt: timestamp (required, == request.time on write)
+//
+// Collection: /records/{recordId}
+// Document ID: {trackId}_{mode}_{uid} (^[a-zA-Z0-9_\-]+$, 1..128)
+// Fields:
+//   - uid: string (required, immutable, == request.auth.uid)
+//   - racerName: string (required, 2..24 chars)
+//   - trackId: string (required, immutable, one of 11 valid circuits)
+//   - mode: string (required, immutable, 'race' | 'time_trial')
+//   - totalTimeMs: number (required, 10000..3600000)
+//   - bestLapMs: number (required, 3000..3600000)
+//   - craftHull: string (required, one of 5 valid hulls)
+//   - craftColor: string (required, #RRGGBB)
+//   - isPublic: bool (required, must be true)
+//   - createdAt: timestamp (required, immutable, == request.time on create)
+//   - updatedAt: timestamp (required, == request.time on write)
+//
+// Collection: /tournaments/{tournamentId}
+// Document ID: Tournament ID (^[a-zA-Z0-9_\-]+$, 1..128)
+// Fields:
+//   - title: string (required, 3..48 chars)
+//   - hostUid: string (required, immutable, == creator UID)
+//   - hostName: string (required, 2..24 chars)
+//   - trackIds: list<string> (required, 1..4 valid circuit IDs)
+//   - status: string (required, 'open' | 'active' | 'completed')
+//   - maxEntries: number (required, 4..32)
+//   - isPublic: bool (required, must be true)
+//   - createdAt: timestamp (required, immutable, == request.time on create)
+//   - updatedAt: timestamp (required, == request.time on write)
+//
+// Collection: /tournaments/{tournamentId}/entries/{entryUid}
+// Document ID: Competitor UID (^[a-zA-Z0-9_\-]+$, 1..128)
+// Fields:
+//   - uid: string (required, immutable, == entryUid)
+//   - racerName: string (required, 2..24 chars)
+//   - craftHull: string (required, one of 5 valid hulls)
+//   - craftColor: string (required, #RRGGBB)
+//   - points: number (required, 0..400)
+//   - totalTimeMs: number (required, 0..14400000)
+//   - bestLapMs: number (required, 0..3600000)
+//   - completedTracks: list<string> (required, 0..4 valid circuit IDs)
+//   - isPublic: bool (required, must be true)
+//   - createdAt: timestamp (required, immutable, == request.time on create)
+//   - updatedAt: timestamp (required, == request.time on write)
+//
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Pillar 1 / Global Safety Net: Default-deny catch-all
+    // Global Safety Net: Default-deny catch-all
     match /{document=**} {
       allow read, write: if false;
     }
@@ -14,6 +86,10 @@ service cloud.firestore {
 
     function isVerified() {
       return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && request.auth.token.email == 'drchrisfloyd13@gmail.com';
     }
 
     function incoming() {
@@ -32,12 +108,28 @@ service cloud.firestore {
       return c is string && c.size() == 7 && c.matches('^#[0-9a-fA-F]{6}$');
     }
 
+    function allowedTrackIds() {
+      return [
+        'dolphin-cove',
+        'drake-marina',
+        'glacier-bay',
+        'typhoon-atoll',
+        'amazon-basin',
+        'venice-canals',
+        'prism-reef',
+        'aegean-caldera',
+        'kyoto-lanterns',
+        'sahara-oasis',
+        'biolum-lagoon'
+      ];
+    }
+
     function isValidTrackId(t) {
-      return t is string && t.size() >= 1 && t.size() <= 24 && t in ['dolphin-cove', 'drake-marina', 'glacier-bay', 'typhoon-atoll'];
+      return t is string && t.size() >= 1 && t.size() <= 24 && t in allowedTrackIds();
     }
 
     function isValidHull(h) {
-      return h is string && h.size() >= 1 && h.size() <= 16 && h in ['viper', 'marlin', 'titan', 'phantom'];
+      return h is string && h.size() >= 1 && h.size() <= 16 && h in ['viper', 'marlin', 'titan', 'phantom', 'apex'];
     }
 
     function isValidDecal(d) {
@@ -64,7 +156,6 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'racerName', 'craft', 'totalRaces', 'totalWins', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'racerName', 'craft', 'totalRaces', 'totalWins', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
-        && data.uid == request.auth.uid
         && data.racerName is string && data.racerName.size() >= 2 && data.racerName.size() <= 24
         && isValidCraft(data.craft)
         && data.totalRaces is number && data.totalRaces >= 0 && data.totalRaces <= 100000
@@ -77,7 +168,6 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'racerName', 'trackId', 'mode', 'totalTimeMs', 'bestLapMs', 'craftHull', 'craftColor', 'isPublic', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'racerName', 'trackId', 'mode', 'totalTimeMs', 'bestLapMs', 'craftHull', 'craftColor', 'isPublic', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
-        && data.uid == request.auth.uid
         && data.racerName is string && data.racerName.size() >= 2 && data.racerName.size() <= 24
         && isValidTrackId(data.trackId)
         && data.mode is string && data.mode.size() >= 4 && data.mode.size() <= 16 && data.mode in ['race', 'time_trial']
@@ -95,11 +185,10 @@ service cloud.firestore {
         && data.keys().hasOnly(['title', 'hostUid', 'hostName', 'trackIds', 'status', 'maxEntries', 'isPublic', 'createdAt', 'updatedAt'])
         && data.title is string && data.title.size() >= 3 && data.title.size() <= 48
         && isValidId(data.hostUid)
-        && data.hostUid == request.auth.uid
         && data.hostName is string && data.hostName.size() >= 2 && data.hostName.size() <= 24
         && data.trackIds is list && data.trackIds.size() >= 1 && data.trackIds.size() <= 4
         && data.trackIds[0] is string
-        && data.trackIds.hasOnly(['dolphin-cove', 'drake-marina', 'glacier-bay', 'typhoon-atoll'])
+        && data.trackIds.hasOnly(allowedTrackIds())
         && data.status is string && data.status.size() >= 4 && data.status.size() <= 12 && data.status in ['open', 'active', 'completed']
         && data.maxEntries is number && data.maxEntries >= 4 && data.maxEntries <= 32
         && data.isPublic is bool && data.isPublic == true
@@ -111,7 +200,6 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'racerName', 'craftHull', 'craftColor', 'points', 'totalTimeMs', 'bestLapMs', 'completedTracks', 'isPublic', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'racerName', 'craftHull', 'craftColor', 'points', 'totalTimeMs', 'bestLapMs', 'completedTracks', 'isPublic', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
-        && data.uid == request.auth.uid
         && data.racerName is string && data.racerName.size() >= 2 && data.racerName.size() <= 24
         && isValidHull(data.craftHull)
         && isValidColor(data.craftColor)
@@ -119,45 +207,56 @@ service cloud.firestore {
         && data.totalTimeMs is number && data.totalTimeMs >= 0 && data.totalTimeMs <= 14400000
         && data.bestLapMs is number && data.bestLapMs >= 0 && data.bestLapMs <= 3600000
         && data.completedTracks is list && data.completedTracks.size() <= 4
-        && (data.completedTracks.size() == 0 || (data.completedTracks[0] is string && data.completedTracks.hasOnly(['dolphin-cove', 'drake-marina', 'glacier-bay', 'typhoon-atoll'])))
+        && (data.completedTracks.size() == 0 || (data.completedTracks[0] is string && data.completedTracks.hasOnly(allowedTrackIds())))
         && data.isPublic is bool && data.isPublic == true
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
-    // --- Collection 1: Private Player Profiles (Owner-Only, Zero Public PII) ---
+    // --- Collection 1: Private Player Profiles (Owner & Admin Only, Zero Public PII) ---
     match /profiles/{uid} {
-      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
-      allow list: if false;
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
       allow create: if isVerified()
         && isValidId(uid)
         && isValidProfile(incoming())
         && request.auth.uid == uid
+        && incoming().uid == uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(uid)
         && isValidProfile(incoming())
-        && request.auth.uid == uid
         && incoming().uid == existing().uid
+        && incoming().uid == uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action: Update customization & racer name
-          incoming().diff(existing()).affectedKeys().hasOnly(['racerName', 'craft', 'updatedAt']) ||
-          // Action: Increment career race stats
-          incoming().diff(existing()).affectedKeys().hasOnly(['totalRaces', 'totalWins', 'updatedAt'])
+          (
+            request.auth.uid == uid
+            && (
+              // Action: Update customization & racer name
+              incoming().diff(existing()).affectedKeys().hasOnly(['racerName', 'craft', 'updatedAt']) ||
+              // Action: Increment career race stats
+              incoming().diff(existing()).affectedKeys().hasOnly(['totalRaces', 'totalWins', 'updatedAt'])
+            )
+          ) || (
+            // Admin: Moderate or update player profile while preserving schema & immutable fields
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['racerName', 'craft', 'totalRaces', 'totalWins', 'updatedAt'])
+          )
         );
       allow delete: if false;
     }
 
     // --- Collection 2: Public Track Records & Personal Bests ---
     match /records/{recordId} {
-      allow get: if isValidId(recordId) && existing().isPublic == true;
-      allow list: if existing().isPublic == true;
+      allow get: if isValidId(recordId) && (existing().isPublic == true || isAdmin());
+      allow list: if existing().isPublic == true || isAdmin();
       allow create: if isVerified()
         && isValidId(recordId)
         && isValidRecord(incoming())
+        && incoming().uid == request.auth.uid
         && recordId == incoming().trackId + '_' + incoming().mode + '_' + request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -174,43 +273,53 @@ service cloud.firestore {
           // Action: Improve personal record time
           incoming().diff(existing()).affectedKeys().hasOnly(['racerName', 'totalTimeMs', 'bestLapMs', 'craftHull', 'craftColor', 'updatedAt'])
         );
-      allow delete: if isVerified() && isValidId(recordId) && existing().uid == request.auth.uid;
+      allow delete: if isVerified() && isValidId(recordId) && (existing().uid == request.auth.uid || isAdmin());
     }
 
     // --- Collection 3: Online Racing Tournaments ---
     match /tournaments/{tournamentId} {
-      allow get: if isValidId(tournamentId) && existing().isPublic == true;
-      allow list: if existing().isPublic == true;
+      allow get: if isValidId(tournamentId) && (existing().isPublic == true || isAdmin());
+      allow list: if existing().isPublic == true || isAdmin();
       allow create: if isVerified()
         && isValidId(tournamentId)
         && isValidTournament(incoming())
+        && incoming().hostUid == request.auth.uid
         && incoming().status == 'open'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(tournamentId)
         && isValidTournament(incoming())
-        && existing().hostUid == request.auth.uid
-        && existing().status != 'completed'
         && incoming().hostUid == existing().hostUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action: Start open tournament
-          (existing().status == 'open' && incoming().status == 'active' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-          // Action: Complete tournament (Terminal State Lock)
-          (existing().status in ['open', 'active'] && incoming().status == 'completed' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          (
+            existing().hostUid == request.auth.uid
+            && existing().status != 'completed'
+            && (
+              // Action: Start open tournament
+              (existing().status == 'open' && incoming().status == 'active' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+              // Action: Complete tournament (Terminal State Lock)
+              (existing().status in ['open', 'active'] && incoming().status == 'completed' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+            )
+          ) || (
+            // Admin: Manage tournament lifecycle & metadata while preserving schema & immutable fields
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'trackIds', 'status', 'maxEntries', 'updatedAt'])
+          )
         );
-      allow delete: if false;
+      allow delete: if isAdmin() && isValidId(tournamentId);
 
       // --- Collection 4: Tournament Entries Subcollection (Master Gate Protected) ---
       match /entries/{entryUid} {
-        allow get: if isValidId(tournamentId) && isValidId(entryUid) && existing().isPublic == true;
-        allow list: if isValidId(tournamentId) && existing().isPublic == true;
+        allow get: if isValidId(tournamentId) && isValidId(entryUid) && (existing().isPublic == true || isAdmin());
+        allow list: if isValidId(tournamentId) && (existing().isPublic == true || isAdmin());
         allow create: if isVerified()
           && isValidId(tournamentId)
           && isValidId(entryUid)
           && entryUid == request.auth.uid
+          && incoming().uid == request.auth.uid
           && isValidTournamentEntry(incoming())
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -231,7 +340,7 @@ service cloud.firestore {
           )
           && exists(/databases/$(database)/documents/tournaments/$(tournamentId))
           && get(/databases/$(database)/documents/tournaments/$(tournamentId)).data.status in ['open', 'active'];
-        allow delete: if false;
+        allow delete: if isAdmin() && isValidId(tournamentId) && isValidId(entryUid);
       }
     }
   }

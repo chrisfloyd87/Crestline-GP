@@ -6,9 +6,12 @@ export type TrackId =
   | 'amazon-basin'
   | 'venice-canals'
   | 'prism-reef'
-  | 'aegean-caldera';
+  | 'aegean-caldera'
+  | 'kyoto-lanterns'
+  | 'sahara-oasis'
+  | 'biolum-lagoon';
 
-export type CircuitId = 'pacific-cup' | 'world-tour';
+export type CircuitId = 'pacific-cup' | 'world-tour' | 'horizon-frontiers';
 
 export type RaceDifficulty = 'rookie' | 'pro' | 'champion';
 
@@ -28,7 +31,7 @@ export const DIFFICULTY_PRESETS: Record<RaceDifficulty, DifficultyConfig> = {
     tagline: 'Calmer swells · Forgiving AI',
     waveScale: 0.72,
     botSkillScale: 0.84,
-    buoyMargin: 2.4,
+    buoyMargin: 2.5,
   },
   pro: {
     id: 'pro',
@@ -36,7 +39,7 @@ export const DIFFICULTY_PRESETS: Record<RaceDifficulty, DifficultyConfig> = {
     tagline: 'Authentic swells · Competitive AI',
     waveScale: 1.0,
     botSkillScale: 0.98,
-    buoyMargin: 1.4,
+    buoyMargin: 1.5,
   },
   champion: {
     id: 'champion',
@@ -44,17 +47,104 @@ export const DIFFICULTY_PRESETS: Record<RaceDifficulty, DifficultyConfig> = {
     tagline: 'Heavy chop · Relentless AI',
     waveScale: 1.28,
     botSkillScale: 1.09,
-    buoyMargin: 0.9,
+    buoyMargin: 0.95,
   },
 };
 
-export type HullId = 'viper' | 'marlin' | 'titan' | 'phantom';
+export type EngineClassId = '50cc' | '150cc' | '250cc';
+
+export interface EngineClassConfig {
+  id: EngineClassId;
+  label: string;
+  subtitle: string;
+  tagline: string;
+  speedScale: number;
+  accelScale: number;
+  handlingScale: number;
+  botPaceScale: number;
+  rampBoostScale: number;
+}
+
+export const ENGINE_CLASS_PRESETS: Record<EngineClassId, EngineClassConfig> = {
+  '50cc': {
+    id: '50cc',
+    label: '50cc',
+    subtitle: 'Coastal',
+    tagline: 'Smooth pace · Nimble carving',
+    speedScale: 0.78,
+    accelScale: 0.86,
+    handlingScale: 1.12,
+    botPaceScale: 0.82,
+    rampBoostScale: 0.9,
+  },
+  '150cc': {
+    id: '150cc',
+    label: '150cc',
+    subtitle: 'Grand Prix',
+    tagline: 'Balanced pro pace · Crisp bite',
+    speedScale: 1.0,
+    accelScale: 1.0,
+    handlingScale: 1.0,
+    botPaceScale: 1.0,
+    rampBoostScale: 1.0,
+  },
+  '250cc': {
+    id: '250cc',
+    label: '250cc',
+    subtitle: 'Hyper Jet',
+    tagline: 'Blistering speed · Huge ramp air',
+    speedScale: 1.22,
+    accelScale: 1.2,
+    handlingScale: 0.95,
+    botPaceScale: 1.15,
+    rampBoostScale: 1.18,
+  },
+};
+
+export type HullId = 'viper' | 'marlin' | 'titan' | 'phantom' | 'apex';
 
 export type DecalStyle = 'stripe' | 'chevron' | 'wave' | 'carbon';
 
-export type RaceMode = 'race' | 'time_trial' | 'multiplayer' | 'tournament';
+export type RaceMode = 'race' | 'time_trial' | 'multiplayer' | 'tournament' | 'freestyle';
 
-export type ActiveTab = 'tracks' | 'multiplayer' | 'tournaments' | 'garage' | 'records';
+export type ActiveTab = 'tracks' | 'freestyle' | 'multiplayer' | 'tournaments' | 'garage' | 'records';
+
+export type ControlScheme = 'standard' | 'left-handed' | 'gamepad';
+export type GraphicsQuality = 'low' | 'medium' | 'high';
+
+export interface PlayerOptions {
+  controlScheme: ControlScheme;
+  autoGas: boolean;
+  steeringSensitivity: number; // 0.5 .. 1.8
+  defaultCamera: 'chase' | 'action' | 'cockpit';
+  hudScale: number; // 0.85 | 1.0 | 1.15
+  hudOpacity: number; // 0.5 .. 1.0
+  masterVolume: number; // 0 .. 1
+  sfxVolume: number; // 0 .. 1
+  musicVolume: number; // 0 .. 1
+  graphicsQuality: GraphicsQuality;
+}
+
+export const DEFAULT_PLAYER_OPTIONS: PlayerOptions = {
+  controlScheme: 'standard',
+  autoGas: true,
+  steeringSensitivity: 1.0,
+  defaultCamera: 'chase',
+  hudScale: 1.0,
+  hudOpacity: 0.92,
+  masterVolume: 0.85,
+  sfxVolume: 0.9,
+  musicVolume: 0.45,
+  graphicsQuality: 'high',
+};
+
+export interface AdminRoleStatus {
+  isAdmin: boolean;
+  role: 'admin' | 'player';
+  email: string | null;
+  unlocks: string[];
+  verifiedByServer: boolean;
+}
 
 export interface WatercraftConfig {
   hullId: HullId;
@@ -80,6 +170,7 @@ export interface HullSpec {
   length: number;
   beam: number;
   mass: number;
+  adminOrProUnlock?: boolean;
 }
 
 export interface PlayerProfile {
@@ -161,6 +252,7 @@ export interface RaceTelemetry {
   elapsedMs: number;
   currentLapMs: number;
   bestLapMs: number | null;
+  splitDeltaMs: number | null; // negative = ahead of PB/par pace, positive = behind
   lap: number;
   totalLaps: number;
   position: number;
@@ -171,6 +263,10 @@ export interface RaceTelemetry {
   boostActive: boolean;
   airborne: boolean;
   airTimeMs: number;
+  bestAirTimeMs: number;
+  stuntsLanded: number;
+  freestyleScore: number;
+  freestyleCombo: number;
   stuntBanner: string | null;
   buoyBanner: { text: string; kind: 'hit' | 'miss' | 'lap' } | null;
   nextBuoySide: 'left' | 'right' | null;
@@ -181,6 +277,8 @@ export interface RaceTelemetry {
   muted: boolean;
   gamepadConnected: boolean;
   gamepadName: string | null;
+  rapierActive: boolean;
+  engineClass: EngineClassId;
   minimapRacers: { id: string; x: number; z: number; isLocal: boolean; color: string }[];
   results: RaceFinishEntry[];
 }
@@ -200,6 +298,7 @@ export interface MultiplayerRoomSummary {
   trackId: TrackId;
   laps: number;
   difficulty?: RaceDifficulty;
+  engineClass?: EngineClassId;
   status: 'lobby' | 'countdown' | 'racing' | 'finished';
   players: MultiplayerPlayerInfo[];
   maxPlayers: number;
@@ -279,6 +378,20 @@ export const HULL_SPECS: Record<HullId, HullSpec> = {
     beam: 1.14,
     mass: 0.86,
   },
+  apex: {
+    id: 'apex',
+    name: 'Apex Sovereign X1',
+    archetype: 'Factory Carbon Hyper-Ski',
+    description: 'Unrestricted twin-impeller carbon prototype with razor-sharp carving foils and full stability.',
+    topSpeed: 9.9,
+    acceleration: 9.5,
+    handling: 9.4,
+    stability: 9.2,
+    length: 3.2,
+    beam: 1.2,
+    mass: 0.88,
+    adminOrProUnlock: true,
+  },
 };
 
 export const DEFAULT_CRAFT: WatercraftConfig = {
@@ -294,6 +407,7 @@ export const DEFAULT_CRAFT: WatercraftConfig = {
 };
 
 export const TUNING_BUDGET = 10;
+export const ADMIN_TUNING_BUDGET = 15;
 
 export function formatRaceTime(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms) || ms <= 0) {
@@ -304,4 +418,11 @@ export function formatRaceTime(ms: number | null | undefined): string {
   const seconds = totalSeconds % 60;
   const millis = Math.floor(ms % 1000);
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(millis).padStart(3, '0')}`;
+}
+
+export function formatSplitDelta(deltaMs: number | null): string {
+  if (deltaMs === null || !Number.isFinite(deltaMs)) return '';
+  const sign = deltaMs <= 0 ? '-' : '+';
+  const secs = Math.abs(deltaMs) / 1000;
+  return `${sign}${secs.toFixed(2)}s`;
 }

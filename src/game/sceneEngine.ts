@@ -5,6 +5,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   applyDifficultyToTrack,
+  buildFreestyleTrackData,
   buildTrackData,
   getTrackById,
   type BuiltTrackGeometry,
@@ -19,6 +20,11 @@ import {
   type CraftInput,
   type CraftPhysicsState,
 } from './waterPhysics';
+import {
+  ensureRapierInitialized,
+  getRapierSync,
+  RapierWaterWorld,
+} from './rapierPhysics';
 import { buildWatercraftRig, type WatercraftRig } from './watercraftMesh';
 import { RaceAudioEngine } from './audioEngine';
 import {
@@ -36,9 +42,12 @@ import {
   type RaceDayDecor,
 } from './raceDayDecor';
 import {
+  DEFAULT_PLAYER_OPTIONS,
   DIFFICULTY_PRESETS,
+  type EngineClassId,
   type GhostSample,
   type HullId,
+  type PlayerOptions,
   type RaceDifficulty,
   type RaceFinishEntry,
   type RaceMode,
@@ -123,6 +132,9 @@ export interface RaceEngineOptions {
   trackId: TrackId;
   mode: RaceMode;
   difficulty?: RaceDifficulty;
+  engineClass?: EngineClassId;
+  playerOptions?: PlayerOptions;
+  personalBestMs?: number | null;
   lapsOverride?: number;
   localPlayerId: string;
   localRacerName: string;
@@ -145,6 +157,9 @@ const BOT_PROFILES: { name: string; hull: HullId; primary: string; accent: strin
 export class JetSkiRaceEngine {
   private options: RaceEngineOptions;
   private difficulty: RaceDifficulty;
+  private engineClass: EngineClassId;
+  private playerOptions: PlayerOptions;
+  private isFreestyle: boolean;
   private track: TrackConfig;
   private trackGeom: BuiltTrackGeometry;
   private totalLaps: number;
@@ -155,6 +170,7 @@ export class JetSkiRaceEngine {
   private camera: THREE.PerspectiveCamera;
   private isSoftwareGl: boolean;
   private audio = new RaceAudioEngine();
+  private rapierWorld: RapierWaterWorld | null = null;
 
   private oceanMesh!: THREE.Mesh;
   private waveUniforms!: WaveUniforms;
@@ -207,7 +223,7 @@ export class JetSkiRaceEngine {
   private prevGpCamera = false;
   private lastRumbleTs = 0;
 
-  // Race timing & UI state
+  // Race timing, Lap Split Delta & Freestyle Stunt state
   private phase: 'countdown' | 'racing' | 'finished' = 'countdown';
   private countdownTimer = 3.2;
   private lastCountdownInt = 4;
@@ -221,6 +237,13 @@ export class JetSkiRaceEngine {
   private buoyBannerTimer = 0;
   private prevLocalBuoyDot = -1;
   private prevBotBuoyDots = new Map<string, number>();
+  private splitDeltaMs: number | null = null;
+  private splitDeltaTimer = 0;
+  private targetLapMs = 30000;
+  private freestyleScore = 0;
+  private freestyleCombo = 0;
+  private freestyleComboTimer = 0;
+  private bestAirTimeMs = 0;
 
   private frameId = 0;
   private lastFrameTs = performance.now();
@@ -232,11 +255,32 @@ export class JetSkiRaceEngine {
   constructor(options: RaceEngineOptions) {
     this.options = options;
     this.difficulty = options.difficulty ?? 'pro';
+    this.engineClass = options.engineClass ?? '150cc';
+    this.playerOptions = { ...DEFAULT_PLAYER_OPTIONS, ...(options.playerOptions ?? {}) };
+    this.isFreestyle = options.mode === 'freestyle';
+    this.cameraMode = this.playerOptions.defaultCamera;
     this.track = applyDifficultyToTrack(getTrackById(options.trackId), this.difficulty);
-    this.trackGeom = buildTrackData(this.track);
-    this.totalLaps = options.lapsOverride ?? this.track.laps;
+    this.trackGeom = this.isFreestyle ? buildFreestyleTrackData() : buildTrackData(this.track);
+    this.totalLaps = this.isFreestyle ? 999 : (options.lapsOverride ?? this.track.laps);
+    this.targetLapMs =
+      (options.personalBestMs && options.personalBestMs > 10000
+        ? options.personalBestMs
+        : this.track.parTimeMs) / Math.max(1, this.track.laps);
     this.ghostSamples = options.ghostSamples ?? [];
     this.waveClock = options.waveEpochOffsetSec ?? 0;
+
+    // Freestyle launches immediately into open-water riding with no countdown gate
+    if (this.isFreestyle) {
+      this.phase = 'racing';
+      this.countdownTimer = 0;
+    }
+
+    // Apply initial audio volumes
+    this.audio.setVolumes({
+      masterVolume: this.playerOptions.masterVolume,
+      sfxVolume: this.playerOptions.sfxVolume,
+      musicVolume: this.playerOptions.musicVolume,
+    });
 
     // Detect software WebGL strictly by GPU renderer string
     this.isSoftwareGl = (() => {
@@ -253,15 +297,25 @@ export class JetSkiRaceEngine {
       }
     })();
 
+    const lowQuality = this.isSoftwareGl || this.playerOptions.graphicsQuality === 'low';
+    const maxDpr = this.isSoftwareGl
+      ? 1
+      : this.playerOptions.graphicsQuality === 'low'
+        ? 1
+        : this.playerOptions.graphicsQuality === 'medium'
+          ? 1.5
+          : 2;
+
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !lowQuality,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.track.starrySky ? 0.96 : 0.88;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    // Cap devicePixelRatio at 2 (or lower per graphics quality setting)
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+    this.renderer.shadowMap.enabled = !lowQuality;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const width = options.container.clientWidth || window.innerWidth;
@@ -279,23 +333,50 @@ export class JetSkiRaceEngine {
     this.buildSkyAndLighting();
     this.buildGerstnerOcean();
     this.buildTrackEnvironment();
-    this.decor = buildRaceDayDecor({
-      scene: this.scene,
-      track: this.track,
-      trackGeom: this.trackGeom,
-      waveUniforms: this.waveUniforms,
-      lowDetail: this.isSoftwareGl,
-      maxAnisotropy: this.renderer.capabilities.getMaxAnisotropy(),
-    });
+    if (!this.isFreestyle) {
+      this.decor = buildRaceDayDecor({
+        scene: this.scene,
+        track: this.track,
+        trackGeom: this.trackGeom,
+        waveUniforms: this.waveUniforms,
+        lowDetail: lowQuality,
+        maxAnisotropy: this.renderer.capabilities.getMaxAnisotropy(),
+      });
+    }
     this.buildParticles();
     this.spawnRacers();
 
+    // Attach Rapier3D physics world immediately if WASM is ready, or asynchronously as soon as it resolves
+    const syncRapier = getRapierSync();
+    if (syncRapier) {
+      this.rapierWorld = new RapierWaterWorld(
+        syncRapier,
+        this.track,
+        this.trackGeom,
+        [this.localState, ...this.botStates],
+        this.isFreestyle,
+        SOFT_WALL_FACTOR + 0.08
+      );
+    } else {
+      void ensureRapierInitialized().then((mod) => {
+        if (this.disposed || !mod || this.rapierWorld) return;
+        this.rapierWorld = new RapierWaterWorld(
+          mod,
+          this.track,
+          this.trackGeom,
+          [this.localState, ...this.botStates],
+          this.isFreestyle,
+          SOFT_WALL_FACTOR + 0.08
+        );
+      });
+    }
+
     // Disable daytime bloom entirely to prevent glare/flashing on sunlit water;
-    // keep only an ultra-gentle, high-threshold glow on night-sky Prism Tideway.
-    if (!this.isSoftwareGl && this.track.starrySky) {
+    // keep only an ultra-gentle, high-threshold glow on starry night courses.
+    if (!lowQuality && this.track.starrySky) {
       const composer = new EffectComposer(this.renderer);
       composer.setSize(width, height);
-      composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
       composer.addPass(new RenderPass(this.scene, this.camera));
       const bloomPass = new UnrealBloomPass(
         new THREE.Vector2(width, height),
@@ -455,6 +536,7 @@ export class JetSkiRaceEngine {
       uSunColor: { value: new THREE.Color(this.track.sunColorHex) },
       uSunDir: { value: new THREE.Vector3(...this.track.sunPosition).normalize() },
       uRainbow: { value: this.track.rainbowWater ? 1.0 : 0.0 },
+      uBiolum: { value: this.track.biolumWater ? 1.0 : 0.0 },
     };
 
     // High roughness & zero metalness prevent bright specular water-facet flashing (photosensitivity-safe)
@@ -473,6 +555,7 @@ export class JetSkiRaceEngine {
       shader.uniforms.uSunColor = colorUniforms.uSunColor;
       shader.uniforms.uSunDir = colorUniforms.uSunDir;
       shader.uniforms.uRainbow = colorUniforms.uRainbow;
+      shader.uniforms.uBiolum = colorUniforms.uBiolum;
 
       shader.vertexShader =
         `
@@ -510,6 +593,7 @@ export class JetSkiRaceEngine {
         uniform vec3 uSunColor;
         uniform vec3 uSunDir;
         uniform float uRainbow;
+        uniform float uBiolum;
         varying vec3 vWorldPos;
         ` + shader.fragmentShader;
 
@@ -539,13 +623,19 @@ export class JetSkiRaceEngine {
         vec3 viewDirW = normalize(cameraPosition - vWorldPos);
         float fresnel = pow(1.0 - max(dot(viewDirW, oceanN), 0.0), 4.5);
 
-        // Calm, silky iridescent prism water for Prism Tideway (slow scroll, soft luminance)
+        // Calm, silky iridescent prism water for Prism Tideway OR soft bioluminescence for Bioluminescent Trench
         vec3 prismGlow = vec3(0.0);
         if (uRainbow > 0.5) {
           float bandPhase = (vWorldPos.x * 0.022 + vWorldPos.z * 0.022) - uTime * 0.16 + w.x * 0.55;
           vec3 rainbow = 0.42 + 0.28 * cos(6.28318 * (bandPhase + vec3(0.0, 0.33, 0.67)));
           waterCol = mix(waterCol * 0.72, rainbow * 0.88, 0.52 + 0.22 * fresnel + 0.16 * crestMix);
           prismGlow = rainbow * (0.12 + 0.15 * crestMix + 0.08 * fresnel);
+        } else if (uBiolum > 0.5) {
+          float bioWave = 0.5 + 0.5 * sin(vWorldPos.x * 0.045 - vWorldPos.z * 0.035 + uTime * 0.28);
+          vec3 bioCol = mix(vec3(0.04, 0.72, 0.85), vec3(0.45, 0.26, 0.92), bioWave);
+          float bioMask = smoothstep(0.18, 1.15, w.x) * 0.65 + fFoam * 0.55;
+          waterCol = mix(waterCol, bioCol * 0.82, clamp(bioMask * 0.6, 0.0, 0.68));
+          prismGlow = bioCol * (0.1 + 0.24 * clamp(bioMask, 0.0, 1.0));
         }
 
         float rippleShimmer = (sin(p1) + sin(p2)) * 0.5 * detFade;
@@ -558,7 +648,7 @@ export class JetSkiRaceEngine {
         '#include <emissivemap_fragment>',
         `
         #include <emissivemap_fragment>
-        if (uRainbow > 0.5) {
+        if (uRainbow > 0.5 || uBiolum > 0.5) {
           totalEmissiveRadiance += prismGlow;
         }
         `
@@ -623,7 +713,10 @@ export class JetSkiRaceEngine {
     bCtx.font = 'bold 64px "Oxanium", sans-serif';
     bCtx.textAlign = 'center';
     bCtx.textBaseline = 'middle';
-    bCtx.fillText(`CRESTLINE GP  ·  ${this.track.name.toUpperCase()}`, 512, 82);
+    const bannerLabel = this.isFreestyle
+      ? `WAVE RUN GP  ·  FREESTYLE ARENA`
+      : `WAVE RUN GP  ·  ${this.track.name.toUpperCase()}`;
+    bCtx.fillText(bannerLabel, 512, 82);
 
     const bannerTex = new THREE.CanvasTexture(bannerCanvas);
     bannerTex.colorSpace = THREE.SRGBColorSpace;
@@ -1216,6 +1309,43 @@ export class JetSkiRaceEngine {
     this.paused = paused;
   }
 
+  public applyPlayerOptions(next: PlayerOptions): void {
+    this.playerOptions = { ...next };
+    this.audio.setVolumes({
+      masterVolume: next.masterVolume,
+      sfxVolume: next.sfxVolume,
+      musicVolume: next.musicVolume,
+    });
+    const maxDpr = this.isSoftwareGl
+      ? 1
+      : next.graphicsQuality === 'low'
+        ? 1
+        : next.graphicsQuality === 'medium'
+          ? 1.5
+          : 2;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+    this.composer?.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+  }
+
+  public resetFreestyleSpawn(): void {
+    if (!this.isFreestyle || !this.localState) return;
+    const start = this.trackGeom.startPos;
+    const w = sampleGerstnerWater(start.x, start.z, this.waveClock, this.track.waves);
+    this.localState.x = start.x;
+    this.localState.y = w.height + 0.25;
+    this.localState.z = start.z;
+    this.localState.vx = 0;
+    this.localState.vy = 0;
+    this.localState.vz = 0;
+    this.localState.yaw = start.yaw;
+    this.localState.pitch = 0;
+    this.localState.roll = 0;
+    this.localState.trickActive = false;
+    this.localState.turboLevel = Math.max(3, this.localState.turboLevel);
+    this.rapierWorld?.teleportCraft(this.localState);
+    this.snapCameraInitial();
+  }
+
   private onKeyDown = (e: KeyboardEvent): void => {
     this.audio.unlock();
     const code = e.code;
@@ -1227,6 +1357,8 @@ export class JetSkiRaceEngine {
       this.cycleCamera();
     } else if (code === 'KeyM') {
       this.toggleMute();
+    } else if (code === 'KeyR' && this.isFreestyle) {
+      this.resetFreestyleSpawn();
     }
   };
 
@@ -1340,16 +1472,30 @@ export class JetSkiRaceEngine {
   private readLocalInput(dt: number): CraftInput {
     this.touchBoostLatchTimer = Math.max(0, this.touchBoostLatchTimer - dt);
 
-    // 1. Keyboard inputs
-    const kbFwd = this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0;
-    const kbBrk = this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0;
-    const kbLeft = this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0;
-    const kbRight = this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0;
+    // 1. Keyboard inputs (supports Standard WASD/Arrows AND Left-Handed IJKL)
+    const leftHanded = this.playerOptions.controlScheme === 'left-handed';
+    const kbFwd =
+      this.keys.has('KeyW') || this.keys.has('ArrowUp') || (leftHanded && this.keys.has('KeyI'))
+        ? 1
+        : 0;
+    const kbBrk =
+      this.keys.has('KeyS') || this.keys.has('ArrowDown') || (leftHanded && this.keys.has('KeyK'))
+        ? 1
+        : 0;
+    const kbLeft =
+      this.keys.has('KeyA') || this.keys.has('ArrowLeft') || (leftHanded && this.keys.has('KeyJ'))
+        ? 1
+        : 0;
+    const kbRight =
+      this.keys.has('KeyD') || this.keys.has('ArrowRight') || (leftHanded && this.keys.has('KeyL'))
+        ? 1
+        : 0;
     const kbSteer = kbRight - kbLeft;
     let kbPitch = 0;
     if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) kbPitch = -1;
-    if (this.keys.has('KeyQ')) kbPitch = 1;
-    const kbBoost = this.keys.has('Space') || this.keys.has('KeyE');
+    if (this.keys.has('KeyQ') || (leftHanded && this.keys.has('KeyU'))) kbPitch = 1;
+    const kbBoost =
+      this.keys.has('Space') || this.keys.has('KeyE') || (leftHanded && this.keys.has('KeyO'));
 
     // 2. PC Gamepad inputs (Xbox / DualSense / Switch Pro / Standard XInput)
     const gp = this.getActiveGamepad();
@@ -1421,9 +1567,13 @@ export class JetSkiRaceEngine {
       usingAnalogSteer = true;
     }
 
+    // Apply player steering sensitivity setting cleanly (clamped to [-1.15, 1.15])
+    const sens = this.playerOptions.steeringSensitivity;
+    const scaledSteer = Math.max(-1.15, Math.min(1.15, rawSteer * sens));
+
     // Analog stick & touch slider respond snappily; digital keys ease smoothly
-    const steerRate = usingAnalogSteer ? 18 : rawSteer === 0 ? 10 : 7.2;
-    this.smoothSteer = THREE.MathUtils.damp(this.smoothSteer, rawSteer, steerRate, dt);
+    const steerRate = usingAnalogSteer ? 19 : rawSteer === 0 ? 11 : 8.2 * Math.min(1.3, sens);
+    this.smoothSteer = THREE.MathUtils.damp(this.smoothSteer, scaledSteer, steerRate, dt);
 
     const pitchTrim = kbPitch !== 0 ? kbPitch : gpPitch !== 0 ? gpPitch : this.touchInput.pitchTrim;
     const boostPressed =
@@ -1440,37 +1590,39 @@ export class JetSkiRaceEngine {
   }
 
   private evaluateBuoyAndLap(state: CraftPhysicsState, isLocal: boolean, dt: number): void {
-    if (state.finished) return;
+    if (state.finished || this.isFreestyle) return;
 
     const proj = projectOntoTrack(state.x, state.z, this.trackGeom);
 
-    // Soft cushion outside the floating lane booms, with a hard safety limit further out
-    const absLat = Math.abs(proj.lateral);
-    const softLat = this.track.courseWidth * SOFT_WALL_FACTOR;
-    if (absLat > softLat) {
-      const rightX = -proj.dirZ;
-      const rightZ = proj.dirX;
-      const sign = Math.sign(proj.lateral);
-      const excess = absLat - softLat;
-      const push = Math.min(28, excess * 3.8) * dt;
-      state.vx -= rightX * sign * push;
-      state.vz -= rightZ * sign * push;
-      const outVel = (state.vx * rightX + state.vz * rightZ) * sign;
-      if (outVel > 0) {
-        const damp = Math.min(1, dt * 6.5);
-        state.vx -= rightX * sign * outVel * damp;
-        state.vz -= rightZ * sign * outVel * damp;
+    // Soft safety cushion if Rapier is not yet attached or exceeded
+    if (!this.rapierWorld) {
+      const absLat = Math.abs(proj.lateral);
+      const softLat = this.track.courseWidth * SOFT_WALL_FACTOR;
+      if (absLat > softLat) {
+        const rightX = -proj.dirZ;
+        const rightZ = proj.dirX;
+        const sign = Math.sign(proj.lateral);
+        const excess = absLat - softLat;
+        const push = Math.min(28, excess * 3.8) * dt;
+        state.vx -= rightX * sign * push;
+        state.vz -= rightZ * sign * push;
+        const outVel = (state.vx * rightX + state.vz * rightZ) * sign;
+        if (outVel > 0) {
+          const damp = Math.min(1, dt * 6.5);
+          state.vx -= rightX * sign * outVel * damp;
+          state.vz -= rightZ * sign * outVel * damp;
+        }
       }
-    }
-    const hardLat = this.track.courseWidth * HARD_WALL_FACTOR;
-    if (absLat > hardLat) {
-      const rightX = -proj.dirZ;
-      const rightZ = proj.dirX;
-      const sign = Math.sign(proj.lateral);
-      state.x = proj.nearestX + rightX * sign * hardLat;
-      state.z = proj.nearestZ + rightZ * sign * hardLat;
-      state.vx *= 0.8;
-      state.vz *= 0.8;
+      const hardLat = this.track.courseWidth * HARD_WALL_FACTOR;
+      if (absLat > hardLat) {
+        const rightX = -proj.dirZ;
+        const rightZ = proj.dirX;
+        const sign = Math.sign(proj.lateral);
+        state.x = proj.nearestX + rightX * sign * hardLat;
+        state.z = proj.nearestZ + rightZ * sign * hardLat;
+        state.vx *= 0.8;
+        state.vz *= 0.8;
+      }
     }
 
     // Check Buoy Slalom Gate crossing
@@ -1505,6 +1657,13 @@ export class JetSkiRaceEngine {
               kind: 'hit',
             };
             this.buoyBannerTimer = 1.25;
+            // Live sector split delta vs target lap pace at every 4th buoy
+            if ((state.nextBuoyIndex + 1) % 4 === 0) {
+              const lapElapsed = this.raceElapsedMs - state.lapStartTimeMs;
+              const expectedMs = this.targetLapMs * buoy.t;
+              this.splitDeltaMs = Math.round(lapElapsed - expectedMs);
+              this.splitDeltaTimer = 3.2;
+            }
             // Turn the neon arrow buoy steady emerald green on a clean pass
             const bVis = this.buoys[state.nextBuoyIndex];
             if (bVis) {
@@ -1542,6 +1701,11 @@ export class JetSkiRaceEngine {
 
     if (crossedFinish) {
       const lapTime = this.raceElapsedMs - state.lapStartTimeMs;
+      if (isLocal && lapTime > 5000) {
+        const refLap = state.bestLapMs > 0 ? state.bestLapMs : this.targetLapMs;
+        this.splitDeltaMs = Math.round(lapTime - refLap);
+        this.splitDeltaTimer = 4.5;
+      }
       if (lapTime > 5000 && (state.bestLapMs === 0 || lapTime < state.bestLapMs)) {
         state.bestLapMs = lapTime;
       }
@@ -1588,7 +1752,7 @@ export class JetSkiRaceEngine {
     state.lastProgressT = proj.t;
     if (!state.finished) {
       // Combine lap + buoy checkpoint progression so spline wrap never glitches ranking
-      const buoyFrac = state.nextBuoyIndex / this.trackGeom.buoys.length;
+      const buoyFrac = state.nextBuoyIndex / Math.max(1, this.trackGeom.buoys.length);
       state.totalProgress = (state.lap - 1) + Math.max(proj.t * 0.95, buoyFrac * 0.9);
     }
   }
@@ -1610,10 +1774,31 @@ export class JetSkiRaceEngine {
     rig.helmetGroup.rotation.z = st.riderLean * 0.35;
 
     const glowMat = rig.boostGlow.material as THREE.MeshBasicMaterial;
-    glowMat.opacity = st.boostTimer > 0 ? 0.62 : Math.max(0, (st.throttleVisual - 0.5) * 0.25);
+    glowMat.opacity = st.boostTimer > 0 ? 0.65 : Math.max(0, (st.throttleVisual - 0.5) * 0.25);
     // Smooth, steady exhaust plume (no rapid flashing/strobing)
-    const scaleLen = st.boostTimer > 0 ? 1.32 : 0.72;
+    const scaleLen = st.boostTimer > 0 ? 1.45 : 0.72;
     rig.boostGlow.scale.set(1, 1, scaleLen);
+  }
+
+  private emitBoostBurst(st: CraftPhysicsState): void {
+    const fwdX = Math.sin(st.yaw);
+    const fwdZ = Math.cos(st.yaw);
+    const rightX = Math.cos(st.yaw);
+    const rightZ = -Math.sin(st.yaw);
+    for (let i = 0; i < 16; i++) {
+      const spread = (Math.random() - 0.5) * 3.8;
+      this.emitSpray(
+        st.x - fwdX * 1.9 + rightX * spread * 0.3,
+        st.y + 0.15,
+        st.z - fwdZ * 1.9 + rightZ * spread * 0.3,
+        -fwdX * (10 + Math.random() * 7) + rightX * spread,
+        1.8 + Math.random() * 3.6,
+        -fwdZ * (10 + Math.random() * 7) + rightZ * spread,
+        0.95 + Math.random() * 0.85,
+        0.52 + Math.random() * 0.28,
+        i % 3 === 0
+      );
+    }
   }
 
   private emitWakeAndSpray(st: CraftPhysicsState, dt: number): void {
@@ -1623,18 +1808,20 @@ export class JetSkiRaceEngine {
     const rightZ = -Math.sin(st.yaw);
 
     if (st.inWater && st.speed > 5) {
-      // Rooster tail jet spray behind stern nozzle
-      if (Math.random() < Math.min(0.95, dt * 45)) {
+      const boosting = st.boostTimer > 0;
+      const emitRate = boosting ? 72 : 45;
+      // Rooster tail jet spray behind stern nozzle (extra dense when boosting)
+      if (Math.random() < Math.min(0.98, dt * emitRate)) {
         const speedFrac = st.speed / 36;
         this.emitSpray(
           st.x - fwdX * 1.85 + (Math.random() - 0.5) * 0.35,
           st.y + 0.12,
           st.z - fwdZ * 1.85 + (Math.random() - 0.5) * 0.35,
-          -fwdX * (4 + speedFrac * 6) + (Math.random() - 0.5) * 2.2,
-          1.6 + speedFrac * 3.2 + Math.random() * 1.4,
-          -fwdZ * (4 + speedFrac * 6) + (Math.random() - 0.5) * 2.2,
-          0.55 + speedFrac * 0.75,
-          0.42 + Math.random() * 0.25,
+          -fwdX * (4 + speedFrac * (boosting ? 9.5 : 6)) + (Math.random() - 0.5) * 2.2,
+          (boosting ? 2.4 : 1.6) + speedFrac * 3.4 + Math.random() * 1.5,
+          -fwdZ * (4 + speedFrac * (boosting ? 9.5 : 6)) + (Math.random() - 0.5) * 2.2,
+          (boosting ? 0.85 : 0.55) + speedFrac * 0.8,
+          0.45 + Math.random() * 0.25,
           false
         );
 
@@ -1644,11 +1831,11 @@ export class JetSkiRaceEngine {
             st.x - fwdX * 1.1 + rightX * side * 0.75,
             st.y - 0.04,
             st.z - fwdZ * 1.1 + rightZ * side * 0.75,
-            rightX * side * (1.8 + speedFrac * 2.4),
+            rightX * side * (1.8 + speedFrac * (boosting ? 3.4 : 2.4)),
             0.15,
-            rightZ * side * (1.8 + speedFrac * 2.4),
-            0.9 + speedFrac * 0.85,
-            0.78,
+            rightZ * side * (1.8 + speedFrac * (boosting ? 3.4 : 2.4)),
+            (boosting ? 1.15 : 0.9) + speedFrac * 0.85,
+            0.8,
             true
           );
         }
@@ -1896,9 +2083,9 @@ export class JetSkiRaceEngine {
 
     this.camera.lookAt(_camCurrentLook);
 
-    // Dynamic speed-reactive FOV widening & smooth banking roll
-    const targetFov = 62 + Math.min(15, (st.speed / 44) * 12) + (st.boostTimer > 0 ? 5.5 : 0);
-    const nextFov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5, dt);
+    // Dynamic speed-reactive FOV widening with punchy Boost FOV kick & smooth banking roll
+    const targetFov = 62 + Math.min(15, (st.speed / 44) * 12) + (st.boostTimer > 0 ? 8.5 : 0);
+    const nextFov = THREE.MathUtils.damp(this.camera.fov, targetFov, st.boostTimer > 0 ? 7.5 : 5, dt);
     if (Math.abs(nextFov - this.camera.fov) > 0.02) {
       this.camera.fov = nextFov;
       this.camera.updateProjectionMatrix();
@@ -2011,15 +2198,15 @@ export class JetSkiRaceEngine {
     const st = this.localState;
 
     const nextBuoy =
-      st.nextBuoyIndex < this.trackGeom.buoys.length
+      !this.isFreestyle && st.nextBuoyIndex < this.trackGeom.buoys.length
         ? this.trackGeom.buoys[st.nextBuoyIndex]
         : null;
     const nextBuoyDist = nextBuoy ? Math.hypot(nextBuoy.x - st.x, nextBuoy.z - st.z) : 0;
 
-    // Detect wrong-way heading
+    // Detect wrong-way heading (disabled in open-water Freestyle mode)
     const proj = projectOntoTrack(st.x, st.z, this.trackGeom);
     const headingDot = Math.sin(st.yaw) * proj.dirX + Math.cos(st.yaw) * proj.dirZ;
-    const wrongWay = this.phase === 'racing' && st.speed > 5 && headingDot < -0.45;
+    const wrongWay = !this.isFreestyle && this.phase === 'racing' && st.speed > 5 && headingDot < -0.45;
 
     const minimapRacers = [
       { id: st.id, x: st.x, z: st.z, isLocal: true, color: st.craft.primaryColor },
@@ -2045,6 +2232,7 @@ export class JetSkiRaceEngine {
       elapsedMs: this.raceElapsedMs,
       currentLapMs: Math.max(0, this.raceElapsedMs - st.lapStartTimeMs),
       bestLapMs: st.bestLapMs > 0 ? st.bestLapMs : null,
+      splitDeltaMs: this.splitDeltaTimer > 0 ? this.splitDeltaMs : null,
       lap: st.lap,
       totalLaps: this.totalLaps,
       position: localStanding?.position ?? 1,
@@ -2055,6 +2243,10 @@ export class JetSkiRaceEngine {
       boostActive: st.boostTimer > 0,
       airborne: !st.inWater && st.airTime > 0.12,
       airTimeMs: Math.round(st.airTime * 1000),
+      bestAirTimeMs: this.bestAirTimeMs,
+      stuntsLanded: st.stuntsLanded,
+      freestyleScore: this.freestyleScore,
+      freestyleCombo: this.freestyleCombo,
       stuntBanner: this.stuntBanner,
       buoyBanner: this.buoyBanner,
       nextBuoySide: nextBuoy ? nextBuoy.side : null,
@@ -2065,6 +2257,8 @@ export class JetSkiRaceEngine {
       muted: this.audio.isMuted(),
       gamepadConnected: this.gamepadConnected,
       gamepadName: this.gamepadName,
+      rapierActive: Boolean(this.rapierWorld),
+      engineClass: this.engineClass,
       minimapRacers,
       results: standings,
     });
@@ -2107,6 +2301,14 @@ export class JetSkiRaceEngine {
         this.buoyBannerTimer -= dt;
         if (this.buoyBannerTimer <= 0) this.buoyBanner = null;
       }
+      if (this.splitDeltaTimer > 0) {
+        this.splitDeltaTimer -= dt;
+        if (this.splitDeltaTimer <= 0) this.splitDeltaMs = null;
+      }
+      if (this.freestyleComboTimer > 0) {
+        this.freestyleComboTimer -= dt;
+        if (this.freestyleComboTimer <= 0) this.freestyleCombo = 0;
+      }
 
       if (this.phase === 'countdown') {
         this.countdownTimer -= dt;
@@ -2127,14 +2329,14 @@ export class JetSkiRaceEngine {
       const localInput = raceActive
         ? this.readLocalInput(dt)
         : this.localState.finished
-          ? computeBotInput(this.localState, this.trackGeom, this.track)
+          ? computeBotInput(this.localState, this.trackGeom, this.track, this.engineClass)
           : { throttle: 0, brake: 0, steer: 0, pitchTrim: 0, boost: false, trick: false };
 
       // Precompute bot inputs once per frame, then integrate physics at up to 120 Hz
       const botInputs = this.botStates.map((bot) =>
         this.phase === 'countdown'
           ? { throttle: 0, brake: 0, steer: 0, pitchTrim: 0, boost: false, trick: false }
-          : computeBotInput(bot, this.trackGeom, this.track)
+          : computeBotInput(bot, this.trackGeom, this.track, this.engineClass)
       );
 
       const subSteps = Math.max(1, Math.ceil(dt / (1 / 120)));
@@ -2142,59 +2344,97 @@ export class JetSkiRaceEngine {
       const canMove = this.phase !== 'countdown';
       let boostTriggered = false;
       let maxSplash = 0;
+      let bumpImpact = 0;
       let stuntCompleted: string | null = null;
+      let stuntPointsEarned = 0;
       const allCraft = [this.localState, ...this.botStates];
+      const allInputs = [localInput, ...botInputs];
 
       for (let s = 0; s < subSteps; s++) {
         this.waveClock += subDt;
 
-        const localStep = stepCraftPhysics(
-          this.localState,
-          localInput,
-          this.track,
-          this.trackGeom.ramps,
-          this.waveClock,
-          subDt,
-          canMove
-        );
-        if (localStep.boostTriggered) boostTriggered = true;
-        if (localStep.splash > maxSplash) maxSplash = localStep.splash;
-        if (localStep.stuntCompleted) stuntCompleted = localStep.stuntCompleted;
+        if (!this.localState.inWater) {
+          const curAirMs = Math.round(this.localState.airTime * 1000);
+          if (curAirMs > this.bestAirTimeMs) this.bestAirTimeMs = curAirMs;
+        }
 
-        for (let bIdx = 0; bIdx < this.botStates.length; bIdx++) {
-          stepCraftPhysics(
-            this.botStates[bIdx],
-            botInputs[bIdx],
+        if (this.rapierWorld) {
+          const stepped = this.rapierWorld.step(
+            allCraft,
+            allInputs,
+            this.track,
+            this.trackGeom.ramps,
+            this.trackGeom.buoys,
+            this.waveClock,
+            subDt,
+            canMove,
+            this.engineClass,
+            this.isFreestyle
+          );
+          const localStep = stepped.results[0];
+          if (localStep.boostTriggered) boostTriggered = true;
+          if (localStep.splash > maxSplash) maxSplash = localStep.splash;
+          if (localStep.stuntCompleted) {
+            stuntCompleted = localStep.stuntCompleted;
+            stuntPointsEarned += localStep.stuntPoints;
+          }
+          if (stepped.localBumpImpact > bumpImpact) bumpImpact = stepped.localBumpImpact;
+        } else {
+          const localStep = stepCraftPhysics(
+            this.localState,
+            localInput,
             this.track,
             this.trackGeom.ramps,
             this.waveClock,
             subDt,
-            canMove
+            canMove,
+            this.engineClass,
+            this.isFreestyle
           );
-        }
+          if (localStep.boostTriggered) boostTriggered = true;
+          if (localStep.splash > maxSplash) maxSplash = localStep.splash;
+          if (localStep.stuntCompleted) {
+            stuntCompleted = localStep.stuntCompleted;
+            stuntPointsEarned += localStep.stuntPoints;
+          }
 
-        // Soft craft-to-craft hull collision pushout
-        for (let i = 0; i < allCraft.length; i++) {
-          for (let j = i + 1; j < allCraft.length; j++) {
-            const a = allCraft[i];
-            const b = allCraft[j];
-            const dx = b.x - a.x;
-            const dz = b.z - a.z;
-            const dist = Math.hypot(dx, dz);
-            const minSep = 2.45;
-            if (dist > 0.001 && dist < minSep) {
-              const nx = dx / dist;
-              const nz = dz / dist;
-              const overlap = (minSep - dist) * 0.5;
-              a.x -= nx * overlap;
-              a.z -= nz * overlap;
-              b.x += nx * overlap;
-              b.z += nz * overlap;
-              const push = 2.5 / subSteps;
-              a.vx -= nx * push;
-              a.vz -= nz * push;
-              b.vx += nx * push;
-              b.vz += nz * push;
+          for (let bIdx = 0; bIdx < this.botStates.length; bIdx++) {
+            stepCraftPhysics(
+              this.botStates[bIdx],
+              botInputs[bIdx],
+              this.track,
+              this.trackGeom.ramps,
+              this.waveClock,
+              subDt,
+              canMove,
+              this.engineClass,
+              this.isFreestyle
+            );
+          }
+
+          // Fallback craft-to-craft separation only while Rapier WASM initializes
+          for (let i = 0; i < allCraft.length; i++) {
+            for (let j = i + 1; j < allCraft.length; j++) {
+              const a = allCraft[i];
+              const b = allCraft[j];
+              const dx = b.x - a.x;
+              const dz = b.z - a.z;
+              const dist = Math.hypot(dx, dz);
+              const minSep = 2.45;
+              if (dist > 0.001 && dist < minSep) {
+                const nx = dx / dist;
+                const nz = dz / dist;
+                const overlap = (minSep - dist) * 0.5;
+                a.x -= nx * overlap;
+                a.z -= nz * overlap;
+                b.x += nx * overlap;
+                b.z += nz * overlap;
+                const push = 2.5 / subSteps;
+                a.vx -= nx * push;
+                a.vz -= nz * push;
+                b.vx += nx * push;
+                b.vz += nz * push;
+              }
             }
           }
         }
@@ -2203,6 +2443,7 @@ export class JetSkiRaceEngine {
       if (boostTriggered) {
         this.touchBoostLatchTimer = 0;
         this.audio.playBoost();
+        this.emitBoostBurst(this.localState);
         this.triggerRumble(0.55, 0.35, 220);
       }
       if (maxSplash > 0.45) {
@@ -2211,10 +2452,20 @@ export class JetSkiRaceEngine {
           this.triggerRumble(Math.min(0.6, maxSplash * 0.5), 0.25, 130);
         }
       }
+      if (bumpImpact > 0.25) {
+        this.audio.playSplash(bumpImpact * 0.7);
+        this.triggerRumble(bumpImpact * 0.45, 0.3, 100);
+      }
       if (stuntCompleted) {
         this.touchBoostLatchTimer = 0;
-        this.stuntBanner = stuntCompleted;
-        this.stuntBannerTimer = 1.8;
+        this.freestyleCombo += 1;
+        this.freestyleComboTimer = 7.5;
+        const awarded = Math.max(500, stuntPointsEarned) * this.freestyleCombo;
+        this.freestyleScore += awarded;
+        this.stuntBanner = this.isFreestyle
+          ? `${stuntCompleted} · +${awarded.toLocaleString()} (${this.freestyleCombo}x)`
+          : stuntCompleted;
+        this.stuntBannerTimer = 2.0;
         this.audio.playBuoyPass(5);
         this.triggerRumble(0.4, 0.5, 160);
       }
@@ -2311,6 +2562,8 @@ export class JetSkiRaceEngine {
     window.removeEventListener('gamepaddisconnected', this.onGamepadChange);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
 
+    this.rapierWorld?.dispose();
+    this.rapierWorld = null;
     this.audio.dispose();
     this.decor?.dispose();
     this.decor = null;
@@ -2325,15 +2578,29 @@ export class JetSkiRaceEngine {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;
         mesh.geometry?.dispose();
-        if (Array.isArray(mesh.material)) {
-          mesh.material.forEach((m) => m.dispose());
-        } else {
-          mesh.material?.dispose();
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          if (!m) continue;
+          const std = m as THREE.MeshStandardMaterial;
+          std.map?.dispose();
+          std.emissiveMap?.dispose();
+          std.normalMap?.dispose();
+          std.roughnessMap?.dispose();
+          std.metalnessMap?.dispose();
+          std.alphaMap?.dispose();
+          m.dispose();
         }
       }
     });
+    this.scene.environment?.dispose();
+    this.scene.environment = null;
 
     this.renderer.dispose();
+    try {
+      this.renderer.forceContextLoss();
+    } catch {
+      // Ignore if context is already lost
+    }
     if (this.renderer.domElement.parentElement) {
       this.renderer.domElement.parentElement.removeChild(this.renderer.domElement);
     }

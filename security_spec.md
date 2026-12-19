@@ -1,4 +1,4 @@
-# Crestline GP Firestore Security Specification
+# Wave Run GP Firestore Security Specification
 
 ## 1. Data Invariants
 1. **Default Deny**: No document in any unlisted path can be read or written.

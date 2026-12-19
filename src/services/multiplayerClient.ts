@@ -1,5 +1,7 @@
 import type {
+  EngineClassId,
   MultiplayerRoomSummary,
+  RaceDifficulty,
   RemoteRacerPacket,
   TrackId,
   WatercraftConfig,
@@ -17,6 +19,7 @@ export interface MultiplayerClientEvents {
   onRoomUpdated: (room: MultiplayerRoomSummary | null) => void;
   onRaceStarted: (room: MultiplayerRoomSummary, waveEpochOffsetSec: number) => void;
   onRaceSnapshot: (racers: RemoteRacerPacket[]) => void;
+  onAnnouncement?: (announcement: string | null) => void;
   onError: (message: string) => void;
 }
 
@@ -123,6 +126,9 @@ export class MultiplayerClient {
           if (Array.isArray(msg.rooms)) {
             this.events.onRoomsList(msg.rooms as MultiplayerRoomSummary[]);
           }
+          if (typeof msg.announcement === 'string' || msg.announcement === null) {
+            this.events.onAnnouncement?.(msg.announcement as string | null);
+          }
         } else if (type === 'room:list' && Array.isArray(msg.rooms)) {
           this.events.onRoomsList(msg.rooms as MultiplayerRoomSummary[]);
         } else if (type === 'room:joined' || type === 'room:updated') {
@@ -134,6 +140,8 @@ export class MultiplayerClient {
           );
         } else if (type === 'race:snapshot' && Array.isArray(msg.racers)) {
           this.events.onRaceSnapshot(msg.racers as RemoteRacerPacket[]);
+        } else if (type === 'server:announcement') {
+          this.events.onAnnouncement?.(typeof msg.announcement === 'string' ? msg.announcement : null);
         } else if (type === 'error' && typeof msg.message === 'string') {
           this.events.onError(msg.message);
         }
@@ -192,7 +200,8 @@ export class MultiplayerClient {
     name: string;
     trackId: TrackId;
     laps: number;
-    difficulty?: import('../types').RaceDifficulty;
+    difficulty?: RaceDifficulty;
+    engineClass?: EngineClassId;
     fillBots: boolean;
     uid: string;
     racerName: string;
@@ -223,7 +232,8 @@ export class MultiplayerClient {
     trackId?: TrackId;
     fillBots?: boolean;
     laps?: number;
-    difficulty?: import('../types').RaceDifficulty;
+    difficulty?: RaceDifficulty;
+    engineClass?: EngineClassId;
   }): void {
     this.send({ type: 'room:config', ...config });
   }

@@ -1,5 +1,5 @@
 /**
- * Phase 0 Security TDD Test Matrix for Crestline GP Firestore Rules.
+ * Phase 0 Security TDD Test Matrix for Wave Run GP Firestore Rules.
  * Verifies all "Dirty Dozen" adversarial payloads are rejected by firestore.rules.
  */
 export interface DirtyDozenCase {

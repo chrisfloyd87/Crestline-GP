@@ -237,9 +237,35 @@ export class WatercraftShowroom {
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('resize', this.onResize);
     this.craftRig?.dispose();
-    this.waterMesh.geometry.dispose();
-    (this.waterMesh.material as THREE.Material).dispose();
+    this.craftRig = null;
+
+    this.scene.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.geometry?.dispose();
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          if (!m) continue;
+          const std = m as THREE.MeshStandardMaterial;
+          std.map?.dispose();
+          std.emissiveMap?.dispose();
+          std.normalMap?.dispose();
+          std.roughnessMap?.dispose();
+          std.metalnessMap?.dispose();
+          std.alphaMap?.dispose();
+          m.dispose();
+        }
+      }
+    });
+    this.scene.environment?.dispose();
+    this.scene.environment = null;
+
     this.renderer.dispose();
+    try {
+      this.renderer.forceContextLoss();
+    } catch {
+      // Ignore if context is already lost
+    }
     if (dom.parentElement) dom.parentElement.removeChild(dom);
   }
 }

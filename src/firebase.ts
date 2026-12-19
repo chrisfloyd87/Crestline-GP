@@ -112,7 +112,7 @@ export async function signOutUser(): Promise<void> {
 
 // Sanitization helpers synchronized verbatim with firebase-blueprint.json & firestore.rules
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
-const VALID_HULLS: HullId[] = ['viper', 'marlin', 'titan', 'phantom'];
+const VALID_HULLS: HullId[] = ['viper', 'marlin', 'titan', 'phantom', 'apex'];
 const VALID_DECALS = ['stripe', 'chevron', 'wave', 'carbon'] as const;
 const VALID_TRACKS: TrackId[] = [
   'dolphin-cove',
@@ -123,6 +123,9 @@ const VALID_TRACKS: TrackId[] = [
   'venice-canals',
   'prism-reef',
   'aegean-caldera',
+  'kyoto-lanterns',
+  'sahara-oasis',
+  'biolum-lagoon',
 ];
 
 export function sanitizeRacerName(raw: string): string {
@@ -130,8 +133,11 @@ export function sanitizeRacerName(raw: string): string {
   return cleaned.length >= 2 ? cleaned : 'Wave Rider';
 }
 
-export function sanitizeCraft(craft: WatercraftConfig): WatercraftConfig {
-  const hullId = VALID_HULLS.includes(craft.hullId) ? craft.hullId : DEFAULT_CRAFT.hullId;
+export function sanitizeCraft(craft: WatercraftConfig, allowAdminUnlock = false): WatercraftConfig {
+  let hullId = VALID_HULLS.includes(craft.hullId) ? craft.hullId : DEFAULT_CRAFT.hullId;
+  if (hullId === 'apex' && !allowAdminUnlock) {
+    hullId = DEFAULT_CRAFT.hullId;
+  }
   const decalStyle = (VALID_DECALS as readonly string[]).includes(craft.decalStyle)
     ? craft.decalStyle
     : DEFAULT_CRAFT.decalStyle;
@@ -139,9 +145,25 @@ export function sanitizeCraft(craft: WatercraftConfig): WatercraftConfig {
   const accentColor = HEX_COLOR_RE.test(craft.accentColor) ? craft.accentColor : DEFAULT_CRAFT.accentColor;
   const trimColor = HEX_COLOR_RE.test(craft.trimColor) ? craft.trimColor : DEFAULT_CRAFT.trimColor;
   const numberPlate = Math.max(1, Math.min(99, Math.round(craft.numberPlate || 64)));
-  const engineTune = Math.max(1, Math.min(5, Math.round(craft.engineTune || 4)));
-  const handlingTune = Math.max(1, Math.min(5, Math.round(craft.handlingTune || 3)));
-  const stabilityTune = Math.max(1, Math.min(5, Math.round(craft.stabilityTune || 3)));
+  let engineTune = Math.max(1, Math.min(5, Math.round(craft.engineTune || 4)));
+  let handlingTune = Math.max(1, Math.min(5, Math.round(craft.handlingTune || 3)));
+  let stabilityTune = Math.max(1, Math.min(5, Math.round(craft.stabilityTune || 3)));
+
+  if (!allowAdminUnlock) {
+    let over = engineTune + handlingTune + stabilityTune - 10;
+    while (over > 0) {
+      if (stabilityTune > 1) {
+        stabilityTune--;
+      } else if (handlingTune > 1) {
+        handlingTune--;
+      } else if (engineTune > 1) {
+        engineTune--;
+      } else {
+        break;
+      }
+      over--;
+    }
+  }
 
   return {
     hullId,

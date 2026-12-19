@@ -4,7 +4,9 @@ import { CIRCUITS, getTrackById, TRACKS } from '../game/tracks';
 import type { MultiplayerConnectionStatus } from '../services/multiplayerClient';
 import {
   DIFFICULTY_PRESETS,
+  ENGINE_CLASS_PRESETS,
   HULL_SPECS,
+  type EngineClassId,
   type MultiplayerRoomSummary,
   type RaceDifficulty,
   type TrackId,
@@ -18,6 +20,7 @@ interface MultiplayerViewProps {
   currentRoom: MultiplayerRoomSummary | null;
   errorMsg: string | null;
   defaultDifficulty: RaceDifficulty;
+  defaultEngineClass: EngineClassId;
   onRetryConnect: () => void;
   onPlaySolo: () => void;
   onCreateRoom: (params: {
@@ -25,6 +28,7 @@ interface MultiplayerViewProps {
     trackId: TrackId;
     laps: number;
     difficulty: RaceDifficulty;
+    engineClass: EngineClassId;
     fillBots: boolean;
   }) => void;
   onJoinRoom: (roomId: string) => void;
@@ -35,11 +39,13 @@ interface MultiplayerViewProps {
     fillBots?: boolean;
     laps?: number;
     difficulty?: RaceDifficulty;
+    engineClass?: EngineClassId;
   }) => void;
   onStartRoomRace: () => void;
 }
 
 const DIFFICULTIES: RaceDifficulty[] = ['rookie', 'pro', 'champion'];
+const ENGINE_CLASSES: EngineClassId[] = ['50cc', '150cc', '250cc'];
 
 export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
   status,
@@ -49,6 +55,7 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
   currentRoom,
   errorMsg,
   defaultDifficulty,
+  defaultEngineClass,
   onRetryConnect,
   onPlaySolo,
   onCreateRoom,
@@ -58,10 +65,11 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
   onUpdateRoomConfig,
   onStartRoomRace,
 }) => {
-  const [roomName, setRoomName] = useState('Pacific Wave Lobby');
+  const [roomName, setRoomName] = useState('Wave Run Open Lobby');
   const [trackId, setTrackId] = useState<TrackId>('dolphin-cove');
   const [laps, setLaps] = useState(3);
   const [difficulty, setDifficulty] = useState<RaceDifficulty>(defaultDifficulty);
+  const [engineClass, setEngineClass] = useState<EngineClassId>(defaultEngineClass);
   const [fillBots, setFillBots] = useState(true);
 
   const connected = status === 'connected';
@@ -74,10 +82,11 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
     e.preventDefault();
     if (!connected) return;
     onCreateRoom({
-      name: roomName.trim() || 'Open Water GP',
+      name: roomName.trim() || 'Wave Run Open GP',
       trackId,
       laps,
       difficulty,
+      engineClass,
       fillBots,
     });
   };
@@ -174,7 +183,7 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
               </div>
               <h2 className="font-display text-2xl font-bold text-white mt-1">{currentRoom.name}</h2>
               <div className="text-xs text-slate-400 mt-1">
-                {getTrackById(currentRoom.trackId).name} · {currentRoom.laps} Laps ·{' '}
+                {getTrackById(currentRoom.trackId).name} · {ENGINE_CLASS_PRESETS[currentRoom.engineClass ?? '150cc'].label} · {currentRoom.laps} Laps ·{' '}
                 {currentRoom.fillBots ? 'AI Rivals Enabled' : 'Humans Only'}
               </div>
             </div>
@@ -212,7 +221,7 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
                           {p.isHost ? ' · Host' : ''}
                         </div>
                         <div className="text-xs text-slate-400">
-                          {HULL_SPECS[p.craft.hullId].name} · #{p.craft.numberPlate}
+                          {(HULL_SPECS[p.craft.hullId] ?? HULL_SPECS.marlin).name} · #{p.craft.numberPlate}
                         </div>
                       </div>
                     </div>
@@ -255,6 +264,27 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
                       ))}
                     </select>
                     <ChevronDown className="pointer-events-none w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs text-slate-300">Engine Class</span>
+                  <div className="flex gap-1.5">
+                    {ENGINE_CLASSES.map((cc) => (
+                      <button
+                        key={cc}
+                        type="button"
+                        disabled={!isHost}
+                        onClick={() => onUpdateRoomConfig({ engineClass: cc })}
+                        className={`px-2.5 py-1 rounded text-xs font-semibold cursor-pointer disabled:opacity-60 ${
+                          (currentRoom.engineClass ?? '150cc') === cc
+                            ? 'bg-amber-400 text-slate-950'
+                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        {ENGINE_CLASS_PRESETS[cc].label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -381,7 +411,7 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
                           {room.name}
                         </div>
                         <div className="text-xs text-slate-400 mt-0.5">
-                          {tr.name} · {room.laps} Laps · {room.players.length}/{room.maxPlayers} Racers ·{' '}
+                          {tr.name} · {ENGINE_CLASS_PRESETS[room.engineClass ?? '150cc'].label} · {room.laps} Laps · {room.players.length}/{room.maxPlayers} Racers ·{' '}
                           {room.status === 'lobby' ? 'Open' : 'In Progress'}
                         </div>
                       </div>
@@ -440,6 +470,26 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
                     ))}
                   </select>
                   <ChevronDown className="pointer-events-none w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-medium text-slate-400">Engine Class</span>
+                <div className="flex gap-1.5">
+                  {ENGINE_CLASSES.map((cc) => (
+                    <button
+                      key={cc}
+                      type="button"
+                      onClick={() => setEngineClass(cc)}
+                      className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                        engineClass === cc
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-[#09131c] border border-white/10 text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      {ENGINE_CLASS_PRESETS[cc].label}
+                    </button>
+                  ))}
                 </div>
               </div>
 

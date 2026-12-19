@@ -149,7 +149,7 @@ function createLiveryTexture(
   ctx.font = '700 24px "Oxanium", "Arial Black", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('CRESTLINE GP · FACTORY', 512, 155);
+  ctx.fillText('WAVE RUN GP · FACTORY', 512, 155);
 
   // Contoured race number medallion
   ctx.fillStyle = config.trimColor;

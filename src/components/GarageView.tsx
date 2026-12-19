@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, RefreshCw, RotateCcw } from 'lucide-react';
+import { AlertTriangle, Check, Lock, RefreshCw, RotateCcw, Shield } from 'lucide-react';
 import { WatercraftShowroom } from '../game/showroomScene';
 import {
+  ADMIN_TUNING_BUDGET,
   DEFAULT_CRAFT,
   HULL_SPECS,
   TUNING_BUDGET,
@@ -14,6 +15,7 @@ interface GarageViewProps {
   craft: WatercraftConfig;
   racerName: string;
   signedIn: boolean;
+  isAdmin?: boolean;
   onSave: (racerName: string, craft: WatercraftConfig) => Promise<void>;
 }
 
@@ -27,7 +29,13 @@ const DECALS: { id: DecalStyle; label: string }[] = [
   { id: 'carbon', label: 'Carbon Slash' },
 ];
 
-export const GarageView: React.FC<GarageViewProps> = ({ craft, racerName, signedIn, onSave }) => {
+export const GarageView: React.FC<GarageViewProps> = ({
+  craft,
+  racerName,
+  signedIn,
+  isAdmin = false,
+  onSave,
+}) => {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const showroomRef = useRef<WatercraftShowroom | null>(null);
 
@@ -70,9 +78,10 @@ export const GarageView: React.FC<GarageViewProps> = ({ craft, racerName, signed
     showroomRef.current?.updateCraft(draftCraft);
   }, [draftCraft]);
 
-  const spec = HULL_SPECS[draftCraft.hullId];
+  const activeBudget = isAdmin ? ADMIN_TUNING_BUDGET : TUNING_BUDGET;
+  const spec = HULL_SPECS[draftCraft.hullId] ?? HULL_SPECS.marlin;
   const pointsUsed = draftCraft.engineTune + draftCraft.handlingTune + draftCraft.stabilityTune;
-  const pointsRemaining = TUNING_BUDGET - pointsUsed;
+  const pointsRemaining = Math.max(0, activeBudget - pointsUsed);
 
   const adjustTune = (field: 'engineTune' | 'handlingTune' | 'stabilityTune', nextVal: number) => {
     const clamped = Math.max(1, Math.min(5, nextVal));
@@ -102,7 +111,15 @@ export const GarageView: React.FC<GarageViewProps> = ({ craft, racerName, signed
     <div className="space-y-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="font-display text-3xl font-bold text-white">Watercraft Garage</h1>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="font-display text-3xl font-bold text-white">Watercraft Garage</h1>
+            {isAdmin && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-semibold">
+                <Shield className="w-3.5 h-3.5" />
+                <span>Admin Prototype Access · 15/15 Tuning</span>
+              </span>
+            )}
+          </div>
           <p className="text-sm text-slate-400 mt-1">
             Drag to inspect your jet ski in 3D. Hull geometry and tuning directly alter buoyancy, carving bite, and top speed.
           </p>
@@ -232,20 +249,38 @@ export const GarageView: React.FC<GarageViewProps> = ({ craft, racerName, signed
             <div className="grid grid-cols-2 gap-2">
               {(Object.keys(HULL_SPECS) as HullId[]).map((hId) => {
                 const h = HULL_SPECS[hId];
+                const locked = Boolean(h.adminOrProUnlock && !isAdmin);
                 const active = draftCraft.hullId === hId;
                 return (
                   <button
                     key={hId}
                     type="button"
-                    onClick={() => setDraftCraft((prev) => ({ ...prev, hullId: hId }))}
-                    className={`p-3 rounded-lg text-left border transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-cyan-500/15 border-cyan-400 text-white'
-                        : 'bg-[#09131c] border-white/10 text-slate-300 hover:border-white/25'
+                    disabled={locked}
+                    title={locked ? 'Admin Prototype Hull — verified admin account required' : h.description}
+                    onClick={() => {
+                      if (!locked) {
+                        setDraftCraft((prev) => ({ ...prev, hullId: hId }));
+                      }
+                    }}
+                    className={`p-3 rounded-lg text-left border transition-colors ${
+                      locked
+                        ? 'bg-[#09131c]/60 border-white/5 text-slate-500 cursor-not-allowed opacity-70'
+                        : active
+                          ? 'bg-cyan-500/15 border-cyan-400 text-white cursor-pointer'
+                          : 'bg-[#09131c] border-white/10 text-slate-300 hover:border-white/25 cursor-pointer'
                     }`}
                   >
-                    <div className="font-display text-sm font-bold">{h.name}</div>
-                    <div className="text-[11px] text-slate-400 mt-0.5">{h.archetype}</div>
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="font-display text-sm font-bold">{h.name}</span>
+                      {locked ? (
+                        <Lock className="w-3.5 h-3.5 text-amber-400/70 shrink-0" />
+                      ) : h.adminOrProUnlock ? (
+                        <Shield className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      ) : null}
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      {locked ? 'Admin Prototype' : h.archetype}
+                    </div>
                   </button>
                 );
               })}
